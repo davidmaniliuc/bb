@@ -1,0 +1,176 @@
+/// Jira's own markup, which version 2 of its API uses for descriptions and comments.
+/// https://jira.atlassian.com/secure/WikiRendererHelpAction.jspa?section=all
+namespace bb.jira
+
+/// `text` as Markdown, to show it to a person. What isn't recognised stays as it is.
+pub fn markdown_of(text: str) -> str {
+    let out = ""
+    let rest = text.replace("\r\n", "\n")
+    loop {
+        let (mark, at) = first_block(rest)
+        if mark.is_empty() { break }
+        let (opening, after) = bb.text.cut(rest[at..].clone(), "}")
+        let (inside, tail) = bb.text.cut(after ?? "", "{$mark}")
+        let .Some(tail) = tail else { break }
+        out.push(lines_of(rest[..at].clone()))
+        // `{code:python}` or `{code:title=x|borderStyle=solid}`
+        let language = ""
+        for option in (bb.text.cut(opening, ":").1 ?? "").split("|") {
+            if !option.contains("=") { language = option.clone() }
+        }
+        out.push("\n```$language\n${without_newlines(inside)}\n```\n")
+        rest = tail
+    }
+    out.push(lines_of(rest))
+    out
+}
+
+/// The first block of code in `text`: `code` or `noformat`, and its place.
+priv fn first_block(text: str) -> (str, u64) {
+    let found = ""
+    let at = text.len()
+    for mark in ["code", "noformat"] {
+        for opening in ["{$mark}", "{$mark:"] {
+            let place = text.find(opening) catch { _ => continue }
+            if place < at {
+                at = place
+                found = mark.clone()
+            }
+        }
+    }
+    (found, at)
+}
+
+priv fn without_newlines(text: str) -> str {
+    let out = if text.starts_with("\n") { text[1..].clone() } else { text.clone() }
+    if out.ends_with("\n") { out = out[..out.len() - 1].clone() }
+    out
+}
+
+priv fn lines_of(text: str) -> str {
+    let out = ""
+    let is_quoting = false
+    let is_table = false
+    for whole in text.split("\n") {
+        let line = whole.trim()
+        let quotes = line.split("{quote}").len() - 1
+        let is_quoted = is_quoting || quotes > 0
+        if quotes % 2 == 1 { is_quoting = !is_quoting }
+        if quotes > 0 {
+            line = line.replace("{quote}", "").trim()
+            if line.is_empty() {
+                out.push("\n")
+                continue
+            }
+        }
+        let shown = line_of(line, is_table)
+        is_table = line.starts_with("|")
+        if is_quoted { out.push("> ") }
+        out.push("$shown\n")
+    }
+    // The split counts an end that isn't a line.
+    out[..out.len() - 1].clone()
+}
+
+priv fn line_of(line: str, follows_row: bool) -> str {
+    if line.len() > 4 && line.byte(0) == 'h' && line.byte(1) is '1' | '2' | '3' | '4' | '5' | '6' && line[2..].starts_with(". ") {
+        let marks = ""
+        for _ in 0..(line.byte(1) - 48).to_u64() { marks.push("#") }
+        return "\n$marks ${words_of(line[4..].clone())}\n"
+    }
+    if line.starts_with("bq. ") { return "> ${words_of(line[4..].clone())}\n" }
+    if line == "----" { return "\n---\n" }
+    if line.starts_with("|") {
+        let is_header = line.starts_with("||")
+        let cells: Vec<str> = []
+        for cell in words_of(line).split(if is_header { "||" } else { "|" }) { cells.push(cell.trim()) }
+        // The line starts and ends with a bar, so there is nothing before the first or after the last.
+        cells = cells.slice(1, cells.len())
+        if !cells.is_empty() && cells[cells.len() - 1].is_empty() { cells = cells.slice(0, cells.len() - 1) }
+        let rule = "|${std.text.join([" --- " for _ in cells], "|")}|"
+        let row = "| ${std.text.join(cells, " | ")} |"
+        if is_header { return "\n$row\n$rule" }
+        // Markdown has no table without headings.
+        return if follows_row { row } else { "\n|${std.text.join(["  " for _ in cells], "|")}|\n$rule\n$row" }
+    }
+    let depth: u64 = 0
+    while depth < line.len() && line.byte(depth) is '*' | '#' | '-' { depth += 1 }
+    if depth > 0 && depth < line.len() && line.byte(depth) == ' ' {
+        let out = ""
+        for _ in 1..depth { out.push("   ") }
+        out.push(if line.byte(depth - 1) == '#' { "1. " } else { "- " })
+        out.push(words_of(line[depth + 1..].clone()))
+        return out
+    }
+    // Two spaces keep the line break, which Markdown would drop.
+    if line.is_empty() { "" } else { "${words_of(line)}  " }
+}
+
+/// Bold, code, links, images and colors within a line.
+priv fn words_of(line: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let plain: (str, u64) = ("", 0)
+    while at < line.len() {
+        let rest = line[at..].clone()
+        let (shown, taken) = match line.byte(at) {
+            '{' => braces_of(rest),
+            '[' => link_of(rest),
+            '*' if at == 0 || !is_word(line.byte(at - 1)) => bold_of(rest),
+            '!' => image_of(rest),
+            _ => plain.clone(),
+        }
+        if taken > 0 {
+            out.push(shown)
+            at += taken
+        } else {
+            let end = at + 1
+            while !line.is_char_boundary(end) { end += 1 }
+            out.push(line[at..end])
+            at = end
+        }
+    }
+    out
+}
+
+/// Each of these answers what to show, and how many bytes that replaces: 0 when it is plain text.
+priv fn braces_of(rest: str) -> (str, u64) {
+    if rest.starts_with("{{") {
+        let (code, after) = bb.text.cut(rest[2..].clone(), "}}")
+        return if after.is_some() && !code.is_empty() { ("`$code`", code.len() + 4) } else { ("", 0) }
+    }
+    for name in ["color", "panel"] {
+        if rest.starts_with("{$name}") || rest.starts_with("{$name:") {
+            let (opening, after) = bb.text.cut(rest, "}")
+            if after.is_some() { return ("", opening.len() + 1) }
+        }
+    }
+    ("", 0)
+}
+
+priv fn link_of(rest: str) -> (str, u64) {
+    let (inside, after) = bb.text.cut(rest[1..].clone(), "]")
+    if after is .None { return ("", 0) }
+    let parts = inside.split("|")
+    let has_text = parts.len() > 1
+    let address = if has_text { parts[1].clone() } else { parts[0].clone() }
+    if !["http://", "https://", "mailto:"].any({ start => address.starts_with(start) }) || address.contains(" ") { return ("", 0) }
+    let shown = if has_text && parts[0] != address { "[${parts[0]}]($address)" } else { "<$address>" }
+    (shown, inside.len() + 2)
+}
+
+priv fn bold_of(rest: str) -> (str, u64) {
+    let (inside, after) = bb.text.cut(rest[1..].clone(), "*")
+    let .Some(after) = after else { return ("", 0) }
+    if inside.is_empty() || inside.starts_with(" ") || inside.ends_with(" ") || !after.is_empty() && is_word(after.byte(0)) { return ("", 0) }
+    ("**$inside**", inside.len() + 2)
+}
+
+priv fn image_of(rest: str) -> (str, u64) {
+    let (inside, after) = bb.text.cut(rest[1..].clone(), "!")
+    let name = bb.text.cut(inside, "|").0
+    if after is .None || name.contains(" ") || !name.contains(".") { return ("", 0) }
+    ("(image: $name)", inside.len() + 2)
+}
+
+priv fn is_word(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte >= 128 }

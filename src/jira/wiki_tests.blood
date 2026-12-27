@@ -1,0 +1,20 @@
+namespace bb.jira
+
+test "Jira's markup becomes Markdown" {
+    let cases: Vec<(str, str)> = [
+        ("h2. Étapes", "\n## Étapes\n"),
+        ("a *bold* word, 2*3*4", "a **bold** word, 2*3*4  "),
+        ("{{x = 1}} and {color:#ff0000}red{color}", "`x = 1` and red  "),
+        ("[Site|https://a.example/x] [https://a.example]", "[Site](https://a.example/x) <https://a.example>  "),
+        ("[https://a.example|https://a.example|smart-link]", "<https://a.example>  "),
+        ("* one\n** two\n# three", "- one\n   - two\n1. three"),
+        ("!shot.png|thumbnail! wow! ok!", "(image: shot.png) wow! ok!  "),
+        ("{quote}said{quote}", "> said  "),
+        ("||A||B||\n|1|2|", "\n| A | B |\n| --- | --- |\n| 1 | 2 |"),
+        ("{code:python}\n*a* = [b]\n{code}", "\n```python\n*a* = [b]\n```\n"),
+        ("{code} never closed", "{code} never closed  "),
+        ("[~accountid:1] x[0] {y}", "[~accountid:1] x[0] {y}  "),
+        ("", ""),
+    ]
+    for case in cases { assert markdown_of(case.0) == case.1 }
+}

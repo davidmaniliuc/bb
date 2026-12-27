@@ -76,23 +76,24 @@ pub struct Page {
 
 /// Up to `limit` items of the paged collection at `path`.
 pub fn pages(path: str, limit: u64) -> Page needs { bb.System } fails { bb.Stop } {
-    read_pages(base()?, path, limit, credential()?)?
+    read_pages(base()?, path, limit, credential()?, bb.platform.spinner())?
 }
 
 /// `pages` for each of `paths`, several at a time. One that fails doesn't stop the others.
 pub fn pages_of_each(paths: Vec<str>, limit: u64) -> Vec<Result<Page, bb.Stop>> needs { bb.System } fails { bb.Stop } {
     let base = base()?
     let who = credential()?
-    std.tasks.for_n_bounded(paths.len(), 8, { i => try read_pages(base, paths[i], limit, who) })
+    let spinner = bb.platform.spinner()
+    std.tasks.for_n_bounded(paths.len(), 8, { i => try read_pages(base, paths[i], limit, who, spinner) })
 }
 
-priv fn read_pages(base: str, path: str, limit: u64, who: bb.account.Credential) -> Page needs { std.sys.Process } fails { bb.Stop } {
+priv fn read_pages(base: str, path: str, limit: u64, who: bb.account.Credential, spinner: bb.platform.Spinner) -> Page needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { bb.Stop } {
     let out = Page {}
     let next = path.clone()
     let size = ""
     while !next.is_empty() && out.items.len() < limit {
         let address = url_under(base, next)?
-        let response = send(json_request("GET", address, .None), who)?
+        let response = send_with(json_request("GET", address, .None), who, spinner)?
         check_status(response, address)?
         let page = response.json()
         for item in bb.json.list_at(page, "values") {

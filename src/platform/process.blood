@@ -17,6 +17,15 @@ pub fn Ran.text(r: Ran) -> str {
 /// Runs `program`, feeding it `input`. Secrets go in `input`, never in `args`, because any
 /// process on the machine can read another's arguments.
 pub fn run(program: str, args: Vec<str>, input: [u8]) -> Ran needs { std.sys.Process } fails { bb.Stop } {
+    run_with(program, args, input, { mut child, mut out => try read_all(mut child, mut out) })?
+}
+
+priv fn read_all(mut child: std.sys.IoChild, mut out: std.bytes.Bytes) fails { std.sys.IoError } {
+    while child.read_stdout_some(mut out)? > 0 {}
+}
+
+/// `run`, with `read` taking what the program prints.
+priv fn run_with(program: str, args: Vec<str>, input: [u8], read: (mut std.sys.IoChild, mut std.bytes.Bytes) -> Result<(), std.sys.IoError>) -> Ran needs { std.sys.Process } fails { bb.Stop } {
     let command = std.sys.command(program)
     for arg in args { std.sys.arg(mut command, arg) }
     try {
@@ -25,7 +34,7 @@ pub fn run(program: str, args: Vec<str>, input: [u8]) -> Ran needs { std.sys.Pro
         try {
             feed(mut child, input)?
             child.close_stdin()
-            while child.read_stdout_some(mut out)? > 0 {}
+            read(mut child, mut out)?
         } catch {
             e => {
                 std.sys.IoChild.abort(move child)

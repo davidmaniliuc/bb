@@ -51,12 +51,9 @@ pub fn conversation(remarks: Vec<Remark>, shows_all: bool) -> str needs { bb.Sys
         if remark.is_edited { out.push(" • Edited") }
         if i + 1 == shown.len() { out.push(" • ${bb.platform.styled("Newest comment", "1;36", 1)}") }
         if !remark.file.is_empty() { out.push("\n  ${bb.platform.styled("on ${remark.file}", "90", 1)}") }
-        out.push("\n\n${indented(remark.text.trim())}\n\n")
+        out.push("\n\n${bb.output.markdown(remark.text)}\n\n")
     }
     if hidden > 0 { out.push("${bb.platform.styled("Use --comments to view the full conversation", "90", 1)}\n") }
     out
 }
 
-pub fn indented(text: str) -> str {
-    std.text.join([if line.is_empty() { "" } else { "  $line" } for line in text.lines()], "\n")
-}

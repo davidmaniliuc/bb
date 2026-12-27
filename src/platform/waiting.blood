@@ -1,0 +1,50 @@
+namespace bb.platform
+
+/// gh's spinner: eight frames, each shown for 120 ms.
+const FRAMES: [str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
+const FRAME_NS: u64 = 120000000
+
+@derive(Copy, Eq)
+pub enum Spinner {
+    Off
+    Plain
+    Colored
+}
+
+/// The spinner for this terminal: `Off` unless a person is watching.
+pub fn spinner() -> Spinner needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let is_watched = std.sys.Stdio.is_tty(1) && std.sys.Stdio.is_tty(2) && (std.sys.Env.var("TERM") ?? "") != "dumb"
+    if !is_watched || std.sys.Env.var_non_empty("BB_SPINNER_DISABLED").is_some() { return .Off }
+    if color_on(2) { .Colored } else { .Plain }
+}
+
+/// `run`, with `spinner` turning on stderr while it lasts. The spinner is gone when this returns,
+/// so whatever comes next starts on a clean line.
+pub fn run_waiting(program: str, args: Vec<str>, input: [u8], spinner: Spinner) -> Ran needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { bb.Stop } {
+    if spinner == .Off { return run(program, args, input)? }
+    let colored = spinner == .Colored
+    run_with(program, args, input, { mut child, mut out => try read_drawing(mut child, mut out, colored) })?
+}
+
+priv fn read_drawing(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, colored: bool) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let is_drawn = false
+    defer { if is_drawn { draw_over(" ") } }
+    loop {
+        // Requests that run side by side take the frame from the clock, so they all draw the same one.
+        let got = child.read_stdout_within(mut out, FRAME_NS) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                let frame = FRAMES[(std.sys.Clock.wall().ns.to_u64() / FRAME_NS) % 8].clone()
+                draw_over(if colored { "\u{1b}[36m$frame\u{1b}[0m" } else { frame })
+                is_drawn = true
+                continue
+            },
+            e => fail e,
+        }
+        if got == 0 { break }
+    }
+}
+
+/// Puts `mark` in the first column and leaves the cursor there.
+priv fn draw_over(mark: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes("\r$mark\r") catch { _ => {} }
+}

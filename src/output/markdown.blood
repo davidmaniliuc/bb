@@ -1,0 +1,77 @@
+namespace bb.output
+
+/// The widest text that is still easy to read, as in gh.
+const MOST_COLUMNS: u64 = 120
+
+/// Markdown as a person reads it in this terminal, two columns in from the edge.
+pub fn markdown(text: str) -> str needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.os.Libc } {
+    let most = std.num.parse_u64(std.sys.Env.var("BB_MDWIDTH") ?? "") ?? MOST_COLUMNS
+    let width = std.num.max(std.num.min(bb.platform.terminal_width(), most), 24)
+    render_markdown(text, width - 4, bb.platform.color_on(1))
+}
+
+pub fn render_markdown(text: str, width: u64, colored: bool) -> str {
+    // The renderer drops control characters, so a comment can't send commands to the terminal.
+    let page = md.Renderer.ansi(width, .Gfm)
+    let out = md.Out.new(text.len())
+    page.feed(std.bytes.of_str(text).view_of(), mut out)
+    page.finish_into(mut out)
+    let shown = md.Out.finish(move out)
+    shown = if colored { with_clear_code(shown) } else { without_styles(shown) }
+    std.text.join([if line.trim().is_empty() { "" } else { "  $line" } for line in shown.trim().lines()], "\n")
+}
+
+/// `text` with its blocks of code in the color of code within a line. The renderer dims them, which
+/// is hard to read on many screens.
+priv fn with_clear_code(text: str) -> str {
+    let out = ""
+    let is_code = false
+    for line in text.lines() {
+        // Only a block opens with a dimmed indent and doesn't close it on its own line.
+        if !is_code && line.contains("\u{1b}[2m  ") && !line.contains("\u{1b}[22m") {
+            is_code = true
+            out.push(line.replace("\u{1b}[2m  ", "\u{1b}[36m  "))
+        } else if is_code && line.contains("\u{1b}[22m") {
+            is_code = false
+            out.push(line.replace("\u{1b}[22m", "\u{1b}[39m"))
+        } else {
+            out.push(line)
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// `text` without its ANSI colors and links.
+priv fn without_styles(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let kept: u64 = 0
+    while at + 1 < text.len() {
+        if text.byte(at) != 27 {
+            at += 1
+            continue
+        }
+        out.push(text[kept..at])
+        let is_link = text.byte(at + 1) == ']'
+        at += 2
+        // A link's address ends at BEL or `ESC \`, and a style at its first letter.
+        while at < text.len() {
+            let byte = text.byte(at)
+            at += 1
+            if is_link {
+                if byte == 7 { break }
+                if byte == 27 {
+                    at += 1
+                    break
+                }
+            } else if byte >= 64 {
+                break
+            }
+        }
+        at = std.num.min(at, text.len())
+        kept = at
+    }
+    out.push(text[kept..])
+    out
+}

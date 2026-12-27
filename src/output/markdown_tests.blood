@@ -1,0 +1,21 @@
+namespace bb.output
+
+test "markdown reads as text" {
+    let page = render_markdown("# Fix\n\nIt **was** `broken`:\n\n- one\n- [two](https://example.com)\n\n```sh\nmake\n```\n", 40, false)
+    assert page.contains("Fix") && !page.contains("# Fix")
+    assert page.contains("It was broken:")
+    assert !page.contains("```") && page.contains("make")
+    for line in page.lines() { assert line.is_empty() || line.starts_with("  ") }
+}
+
+test "code isn't dimmed" {
+    let page = render_markdown("a\n\n```sh\nmake\n\nrun\n```\n\n- b\n", 40, true)
+    assert page.contains("\u{1b}[36m  make")
+    assert !page.contains("\u{1b}[2m  make")
+    assert page.contains("\u{1b}[2m• \u{1b}[22mb")
+}
+
+test "a comment can't command the terminal" {
+    assert !render_markdown("a\u{1b}[2Jb", 40, false).contains("\u{1b}")
+    assert !render_markdown("a\u{1b}[2Jb", 40, true).contains("\u{1b}[2J")
+}

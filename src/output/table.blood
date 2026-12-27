@@ -80,5 +80,9 @@ priv fn shrink(mut widths: Vec<u64>, available: u64) {
 /// Prints `table` for whoever reads stdout: a person at a terminal, or a program.
 pub fn print_table(table: Table) needs { bb.System } fails { bb.Stop } {
     let width: Option<u64> = if std.sys.Stdio.is_tty(1) { .Some(bb.platform.terminal_width()) } else { .None }
-    bb.platform.print(table.render(width, bb.platform.color_on(1)))?
+    let shown = table.clone()
+    for i in 0..shown.rows.len() {
+        for j in 0..shown.rows[i].len() { shown.rows[i][j].style = bb.platform.shade(shown.rows[i][j].style) }
+    }
+    bb.platform.print(shown.render(width, bb.platform.color_on(1)))?
 }

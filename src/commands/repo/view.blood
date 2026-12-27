@@ -11,24 +11,29 @@ pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     if wanted is .Some(fields) { return bb.output.print_json(bb.repo.export(data, fields)?, call)? }
     let repo = bb.repo.repo_in(data) ?? asked
     let description = bb.json.text_at(data, "description")
-    let readme: Option<str> = if bb.json.text_at(data, "mainbranch.name").is_empty() { .None } else { find_readme(repo, branch)? }
+    let readme: Option<(str, str)> = if bb.json.text_at(data, "mainbranch.name").is_empty() { .None } else { find_readme(repo, branch)? }
     if !std.sys.Stdio.is_tty(1) {
         bb.platform.print("name:\t${repo.full_name()}\ndescription:\t$description\n")?
-        if readme is .Some(text) { bb.platform.print("--\n$text\n")? }
+        if readme is .Some(found) { bb.platform.print("--\n${found.1}\n")? }
         return
     }
     let about = if description.is_empty() { bb.platform.styled("No description provided", "90", 1) } else { description }
-    let text = readme.map({ move text => text.replace("\u{1b}", "^[") }) ?? bb.platform.styled("This repository does not have a README", "90", 1)
+    let text = if readme is .Some(found) {
+        if found.0.lower().ends_with(".md") || found.0.lower().ends_with(".markdown") { bb.output.markdown(found.1) } else { found.1.replace("\u{1b}", "^[") }
+    } else {
+        bb.platform.styled("This repository does not have a README", "90", 1)
+    }
     bb.platform.print("${bb.platform.styled(repo.full_name(), "1", 1)}\n$about\n\n$text\n\n${bb.platform.styled("View this repository on Bitbucket: ${repo.web_url()}", "90", 1)}\n")?
 }
 
-priv fn find_readme(repo: bb.repo.Repo, ref: str) -> Option<str> needs { bb.System } fails { bb.Stop } {
+/// The name and text of its README.
+priv fn find_readme(repo: bb.repo.Repo, ref: str) -> Option<(str, str)> needs { bb.System } fails { bb.Stop } {
     let commit = bb.repo.resolve_ref(repo, ref)?
     let names = [bb.json.text_at(entry, "path") for entry in bb.api.pages("${repo.source_path(commit, "")}?pagelen=100", 2000)?.items]
     for wanted in ["readme.md", "readme.markdown", "readme.rst", "readme.txt", "readme"] {
         for name in names {
             if name.lower() == wanted {
-                return .Some(std.text.from_utf8_lossy(read_source(repo, commit, name)?.body.view_of()))
+                return .Some((name.clone(), std.text.from_utf8_lossy(read_source(repo, commit, name)?.body.view_of())))
             }
         }
     }

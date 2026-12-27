@@ -31,7 +31,15 @@ pub fn terminal_height() -> u64 needs { std.sys.Tty } {
 
 /// `text` in an ANSI style (`1` bold, `32` green) when stream `fd` shows colors.
 pub fn styled(text: str, style: str, fd: i32) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
-    if color_on(fd) { "\u{1b}[${style}m$text\u{1b}[0m" } else { text.clone() }
+    if color_on(fd) { "\u{1b}[${shade(style)}m$text\u{1b}[0m" } else { text.clone() }
+}
+
+/// `style`, with gh's grey for quiet text where the terminal has 256 colors. Many color themes
+/// make the plain one, `90`, almost invisible.
+pub fn shade(style: str) -> str needs { std.sys.Env } {
+    if style != "90" { return style.clone() }
+    let has_many = (std.sys.Env.var("TERM") ?? "").contains("256") || std.sys.Env.var_non_empty("COLORTERM").is_some()
+    if has_many { "38;5;242" } else { "90" }
 }
 
 /// Reports a finished action on stderr, as gh does: `✓ Logged in ...`.

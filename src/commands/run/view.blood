@@ -74,7 +74,7 @@ priv fn show_jobs(jobs: Vec<bb.pipelines.Job>, with_commands: bool) needs { bb.S
         let (mark, style) = job.progress().mark()
         let took = bb.text.elapsed(job.started_at(), job.completed_at())
         bb.platform.print("${bb.platform.styled(mark, style, 1)} ${bb.platform.styled(job.name(), "1", 1)}${if took.is_empty() { "" } else { " in $took" }} (ID ${bb.platform.styled("${job.id}", "36", 1)})\n")?
-        if with_commands {
+        if with_commands || job.progress().is_failure() {
             for command in job.commands() { bb.platform.print("    ${bb.text.one_line(command)}\n")? }
         }
     }

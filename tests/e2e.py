@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 from urllib.parse import parse_qs, urlsplit
@@ -588,6 +589,36 @@ class Pulls(Work):
         self.answers["GET", PULLS] = {"values": []}
         self.assertEqual(self.bb("pr", "view", "nope", code=1).stderr, 'no pull requests found for branch "nope"\n')
 
+    def quiet_pull(self):
+        for path in ("commits", "comments", "statuses"):
+            self.answers["GET", f"{PULLS}/12/{path}"] = {"values": []}
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_a_person_reads_markdown(self):
+        self.quiet_pull()
+        text = "## Why\n\nIt **was** `slow`.\n\n- one\n- two\n\x1b[2J"
+        self.answers["GET", f"{PULLS}/12"] = pull(description=text)
+        shown = self.talk([], "pr", "view", "12")
+        self.assertRegex(shown, r"\r\n\r\n  Why\r\n")
+        self.assertIn("\r\n  It was slow.\r\n", shown)
+        self.assertNotIn("\x1b[2J", shown)
+        self.assertIn(text.split("\x1b")[0], self.bb("pr", "view", "12").stdout)
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_a_person_sees_that_bb_waits(self):
+        self.quiet_pull()
+        def slowly(_):
+            time.sleep(0.5)
+            return pull()
+        self.answers["GET", f"{PULLS}/12"] = slowly
+        shown = self.talk([], "pr", "view", "12")
+        self.assertRegex(shown, r"\r[⣾⣽⣻⢿⡿⣟⣯⣷]\r")
+        # Nothing of it is left when the answer comes.
+        self.assertRegex(shown.split("Fix the cart")[0], r"\r \r$")
+        self.assertNotRegex(self.bb("pr", "view", "12").stderr, "[⣾⣽⣻⢿⡿⣟⣯⣷]")
+        self.env["BB_SPINNER_DISABLED"] = "1"
+        self.assertNotRegex(self.talk([], "pr", "view", "12"), "[⣾⣽⣻⢿⡿⣟⣯⣷]")
+
     def test_terminal_commands_in_text_are_disarmed(self):
         self.answers["GET", f"{PULLS}/12"] = pull(title="a\x1b]0;evil\x07b")
         self.assertTrue(self.bb("pr", "view", "12").stdout.startswith("title:\ta^[]0;evil^Gb\n"))
@@ -597,6 +628,8 @@ class Pulls(Work):
         self.answers[path] = {"values": [check("build", "SUCCESSFUL"), check("lint", "STOPPED")]}
         self.assertEqual(self.bb("pr", "checks", "12").stdout, "build\tpass\t1m5s\thttps://ci.example/build\tbuild ran\n"
                          "lint\tfail\t1m5s\thttps://ci.example/lint\tlint ran\n")
+        self.answers[path] = {"values": [check("a", "SUCCESSFUL"), check("b", "INPROGRESS"), check("d", "FAILED"), check("c", "FAILED")]}
+        self.assertEqual([line[0] for line in self.bb("pr", "checks", "12", code=1).stdout.splitlines()], ["c", "d", "b", "a"])
         self.answers[path] = {"values": [check("build", "INPROGRESS")]}
         self.assertEqual(self.bb("pr", "checks", "12", code=8).stdout, "build\tpending\t0\thttps://ci.example/build\tbuild ran\n")
         self.answers[path] = {"values": [check("build", "FAILED")]}
@@ -1058,7 +1091,7 @@ class Pipelines(Work):
     def test_run_view(self):
         shown = self.bb("run", "view", "42").stdout
         self.assertTrue(shown.startswith("\nX main default · 42\nTriggered via push about "), shown)
-        self.assertIn("\n\nJOBS\n✓ Build in 30s (ID 42001)\nX Test in 30s (ID 42002)\n\nTo see what failed, try: bb run view 42 --log-failed\n", shown)
+        self.assertIn("\n\nJOBS\n✓ Build in 30s (ID 42001)\nX Test in 30s (ID 42002)\n    make\n\nTo see what failed, try: bb run view 42 --log-failed\n", shown)
         self.assertIn("✓ Build in 30s (ID 42001)\n    make\n", self.bb("run", "view", "--job", "42001").stdout)
         self.bb("run", "view", "42", "--exit-status", code=1)
         self.bb("run", "view", "--job", "42001", "--exit-status")

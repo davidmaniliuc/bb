@@ -46,8 +46,13 @@ pub fn Response.json(r: Response) -> std.json.Value {
 }
 
 /// Sends `request` with curl. The credential goes in curl's configuration, on stdin.
-pub fn send(request: Request, who: bb.account.Credential) -> Response needs { std.sys.Process } fails { bb.Stop } {
-    let ran = bb.platform.run("curl", ["-q", "--config", "-"], curl_config(request, who)?)?
+pub fn send(request: Request, who: bb.account.Credential) -> Response needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc } fails { bb.Stop } {
+    send_with(request, who, bb.platform.spinner())?
+}
+
+/// `send` for a task that runs beside others, which can't read the environment to choose a spinner.
+priv fn send_with(request: Request, who: bb.account.Credential, spinner: bb.platform.Spinner) -> Response needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { bb.Stop } {
+    let ran = bb.platform.run_waiting("curl", ["-q", "--config", "-"], curl_config(request, who)?, spinner)?
     if ran.code == 6 || ran.code == 7 {
         fail bb.stop("error connecting to ${request.url.split("/")[2]}\ncheck your internet connection or https://bitbucket.status.atlassian.com")
     }

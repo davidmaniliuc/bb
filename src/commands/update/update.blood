@@ -39,11 +39,11 @@ priv fn site() -> str needs { std.sys.Env } fails { bb.Stop } {
 }
 
 /// What `url` answers. These requests never carry a credential.
-priv fn fetch(url: str, options: Vec<str>) -> str needs { std.sys.Process } fails { bb.Stop } {
+priv fn fetch(url: str, options: Vec<str>) -> str needs { bb.System } fails { bb.Stop } {
     let args: Vec<str> = ["-q", "-fsS", "--connect-timeout", "30", "--proto", if url.starts_with("https://") { "=https" } else { "=http" }]
     for option in options { args.push(option.clone()) }
     args.push(url.clone())
-    let ran = bb.platform.run("curl", args, "")?
+    let ran = bb.platform.run_waiting("curl", args, "", bb.platform.spinner())?
     if ran.code != 0 { fail bb.stop("couldn't get $url: ${ran.err.trim()}") }
     ran.text()
 }

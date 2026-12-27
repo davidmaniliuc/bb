@@ -28,7 +28,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Blood: its runtime and standard library, bjq, regex and yaml
+## Blood: its runtime and standard library, bjq, regex, yaml, md, html and ansi
 
 The built `bb` includes these parts of [Blood](https://github.com/anomalyco/blood).
 

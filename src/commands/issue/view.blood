@@ -54,6 +54,13 @@ priv fn remark(comment: std.json.Value) -> bb.commands.talk.Remark {
     }
 }
 
+/// The remark with its text as Markdown, which is what `conversation` shows.
+priv fn in_markdown(r: bb.commands.talk.Remark) -> bb.commands.talk.Remark {
+    let out = r.clone()
+    out.text = bb.jira.markdown_of(r.text)
+    out
+}
+
 priv fn show_for_people(issue: bb.jira.Issue, remarks: Vec<bb.commands.talk.Remark>, with_comments: bool) needs { bb.System } fails { bb.Stop } {
     let status = bb.platform.styled(issue.status(), issue.status_style(), 1)
     let out = "${bb.platform.styled(issue.title(), "1", 1)} ${issue.key()}\n"
@@ -73,7 +80,7 @@ priv fn show_for_people(issue: bb.jira.Issue, remarks: Vec<bb.commands.talk.Rema
         if !fact.1.is_empty() { out.push("${bb.platform.styled("${fact.0}:", "1", 1)} ${fact.1}\n") }
     }
     let body = issue.body().trim()
-    out.push(if body.is_empty() { "\n  ${bb.platform.styled("No description provided", "90", 1)}\n\n\n" } else { "\n${bb.commands.talk.indented(body)}\n\n" })
+    out.push(if body.is_empty() { "\n  ${bb.platform.styled("No description provided", "90", 1)}\n\n\n" } else { "\n${bb.output.markdown(bb.jira.markdown_of(body))}\n\n" })
     let children = issue.children()?
     if !children.is_empty() {
         let done = bb.jira.closed_among(children)
@@ -83,7 +90,7 @@ priv fn show_for_people(issue: bb.jira.Issue, remarks: Vec<bb.commands.talk.Rema
         }
         out.push("\n")
     }
-    out.push(bb.commands.talk.conversation(remarks, with_comments))
+    out.push(bb.commands.talk.conversation([in_markdown(r) for r in remarks], with_comments))
     out.push("${bb.platform.styled("View this issue on Jira: ${issue.web_url()}", "90", 1)}\n")
     bb.platform.print(out)?
 }

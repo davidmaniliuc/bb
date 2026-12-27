@@ -90,6 +90,17 @@ pub fn checks(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fa
     }
 }
 
+/// What needs attention comes first: failed, then pending, then the rest, each by name.
+priv fn in_order(checks: Vec<Check>) -> Vec<Check> {
+    let out: Vec<Check> = []
+    for rank in ["fail", "pending", ""] {
+        let part = [check.clone() for check in checks if (if check.bucket() is "fail" | "pending" { check.bucket() } else { "" }) == rank]
+        part.sort_by({ a, b => if a.name == b.name { std.text.cmp(a.link, b.link) } else { std.text.cmp(a.name, b.name) } })
+        for check in part { out.push(check.clone()) }
+    }
+    out
+}
+
 priv fn show_checks(checks: Vec<Check>) needs { bb.System } fails { bb.Stop } {
     let tty = std.sys.Stdio.is_tty(1)
     if tty {
@@ -106,7 +117,7 @@ priv fn show_checks(checks: Vec<Check>) needs { bb.System } fails { bb.Stop } {
         bb.platform.print("${bb.platform.styled(summary, "1", 1)}\n$cancelled cancelled, $failed failing, ${count(checks, "pass")} successful, 0 skipped, and $pending pending checks\n\n")?
     }
     let table = bb.output.Table { headers: if tty { ["", "name", "description", "elapsed", "url"] } else { [] } }
-    for check in checks {
+    for check in in_order(checks) {
         let (mark, style) = match check.bucket() {
             "pass" => ("✓", "32"),
             "fail" => ("X", "31"),
