@@ -1,6 +1,6 @@
 namespace bb
 
-const VERSION: str = "0.1.2"
+const VERSION: str = "0.1.3"
 
 const HOST: str = "bitbucket.org"
 
