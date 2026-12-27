@@ -45,9 +45,11 @@ pub fn warn(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     std.sys.Stdio.eprintln("${styled("!", "33", 2)} $text")
 }
 
-/// Whether a person is there to answer questions.
-pub fn can_prompt() -> bool needs { std.sys.Stdio } {
-    std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+/// Whether a person is there to answer questions, and wants to be asked.
+pub fn can_prompt() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) || std.sys.Env.var_non_empty("BB_PROMPT_DISABLED").is_some() { return false }
+    let settings = load_settings() catch { _ => return true }
+    settings.prompt != "disabled"
 }
 
 /// All of standard input.
@@ -110,4 +112,9 @@ pub fn refresh_screen(note: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc
     if !std.sys.Stdio.is_tty(1) { return }
     print("\u{1b}[H\u{1b}[2J")?
     if !note.is_empty() { print("${styled(note, "1", 1)}\n\n")? }
+}
+
+/// Tells a person that there is nothing to show. A script sees that from the empty output.
+pub fn nothing(text: str) needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln(text) }
 }

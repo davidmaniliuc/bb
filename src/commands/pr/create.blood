@@ -52,7 +52,7 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     bb.platform.print("${made.web_url()}\n")?
 }
 
-priv fn check_create_flags(call: bb.cli.Call) needs { std.sys.Stdio } fails { bb.Stop } {
+priv fn check_create_flags(call: bb.cli.Call) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
     if call.on("web") {
         for flag in ["draft", "reviewer"] {
             if call.given(flag) { fail bb.misuse("the `--$flag` flag is not supported with `--web`") }
@@ -108,7 +108,7 @@ priv fn find_source(call: bb.cli.Call, repo: bb.repo.Repo) -> Source needs { bb.
     Source { repo: chosen.repo, branch: local, push_to: .Some(chosen.name) }
 }
 
-priv fn push(remote: str, branch: str) needs { std.sys.Process } fails { bb.Stop } {
+priv fn push(remote: str, branch: str) needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
     bb.platform.git_attached(["push", "--set-upstream", remote.clone(), "HEAD:refs/heads/$branch"])?
 }
 

@@ -8,6 +8,12 @@ pub struct Flag {
     help: str
 }
 
+/// What the flag means without a value, for those whose value is optional: `string[="last"]`.
+pub fn Flag.value_when_bare(f: Flag) -> Option<str> {
+    let (_, after) = bb.text.cut(f.value, "[=\"")
+    if after is .Some(rest) { .Some(rest.replace("\"]", "")) } else { .None }
+}
+
 /// One command of the tree. `path` is its words after `bb` (`pr list`), empty for `bb` itself.
 pub struct Command {
     path: str

@@ -1,0 +1,71 @@
+/// `bb config`: the settings a person can change.
+namespace bb.commands.config
+
+/// Its keys, and the values each accepts when it doesn't accept any.
+priv const KEYS: [(str, str); 4] = [("git_protocol", "https,ssh"), ("editor", ""), ("prompt", "enabled,disabled"), ("browser", "")]
+
+/// Settings of gh's that change nothing in bb.
+priv const UNUSED: str = "prefer_editor_prompt,pager,http_unix_socket,color_labels,accessible_colors,accessible_prompter,spinner,telemetry,api_host"
+
+priv fn check_host(call: bb.cli.Call) fails { bb.Stop } {
+    let host = call.text("host") ?? bb.HOST
+    if host.lower() != bb.HOST { fail bb.stop("bb keeps settings for ${bb.HOST} only, not $host") }
+}
+
+priv fn value(key: str) -> Option<str> needs { bb.System } fails { bb.Stop } {
+    let settings = bb.platform.load_settings()?
+    match key {
+        "git_protocol" => .Some(bb.account.git_protocol()?),
+        "editor" => .Some(settings.editor.clone()),
+        "prompt" => .Some(settings.prompt.clone()),
+        "browser" => .Some(settings.browser.clone()),
+        _ => .None,
+    }
+}
+
+pub fn get(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    check_host(call)?
+    let found = value(call.args[0])? ?? fail bb.stop("could not find key ${bb.text.quoted(call.args[0])}")
+    if !found.is_empty() { bb.platform.print("$found\n")? }
+}
+
+pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    check_host(call)?
+    for key in KEYS { bb.platform.print("${key.0}=${value(key.0)? ?? ""}\n")? }
+}
+
+pub fn set(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 2 { fail bb.stop("accepts 2 arg(s), received ${call.args.len()}") }
+    check_host(call)?
+    let (key, text) = (call.args[0].clone(), call.args[1].clone())
+    if bb.text.comma_list(UNUSED).contains(key) { fail bb.stop("bb has nothing that ${bb.text.quoted(key)} would change") }
+    let allowed: Option<str> = .None
+    for known in KEYS {
+        if known.0 == key { allowed = .Some(known.1.clone()) }
+    }
+    let choices = bb.text.comma_list(allowed ?? fail bb.stop("${bb.text.quoted(key)} is not a known configuration key"))
+    if !choices.is_empty() && !choices.contains(text) {
+        fail bb.stop("failed to set ${bb.text.quoted(key)} to ${bb.text.quoted(text)}: valid values are ${std.text.join(["'$c'" for c in choices], ", ")}")
+    }
+    let settings = bb.platform.load_settings()?
+    match key {
+        "git_protocol" => {
+            settings.git_protocol = text.clone()
+            // The active account has its own, which would win.
+            let stored = bb.account.load_accounts()?
+            if stored.active(bb.HOST) is .Some(account) {
+                stored.activate(bb.account.Account { git_protocol: text, ..account })
+                bb.account.save_accounts(stored)?
+            }
+        },
+        "editor" => settings.editor = text,
+        "prompt" => settings.prompt = text,
+        _ => settings.browser = text,
+    }
+    bb.platform.save_settings(settings)?
+}
+
+pub fn clear_cache() needs { bb.System } fails { bb.Stop } {
+    bb.platform.told("Nothing to clear: bb keeps no cache")?
+}

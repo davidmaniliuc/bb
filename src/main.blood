@@ -7,6 +7,30 @@ pub fn main() -> u8 {
 /// Runs one command line and answers its exit status.
 pub fn run(words: Vec<str>) -> u8 needs { bb.System } {
     let tree = bb.cli.command_tree()
+    if !words.is_empty() && words[0] == "__complete" { return bb.commands.completion.offer(tree, words.slice(1, words.len())) }
+    let meaning = bb.custom.meaning_of(tree, words) catch { Stop { code, message, .. } => {
+        std.sys.Stdio.eprintln(message)
+        return code
+    } }
+    match meaning {
+        .Words(ready) => run_own(tree, ready),
+        .Shell { script, args } => exit_of(try bb.custom.run_shell(script, args)),
+        .Program { extension, args } => exit_of(try extension.run(args)),
+    }
+}
+
+priv fn exit_of(ran: Result<u8, Stop>) -> u8 needs { std.sys.Stdio } {
+    match ran {
+        .Ok(code) => code,
+        .Err(stop) => {
+            if !stop.message.is_empty() { std.sys.Stdio.eprintln(stop.message) }
+            stop.code
+        },
+    }
+}
+
+/// Runs one of bb's own commands.
+priv fn run_own(tree: bb.cli.Tree, words: Vec<str>) -> u8 needs { bb.System } {
     try {
         let call = if !words.is_empty() && words[0] == "help" { help_call(tree, words)? } else { bb.cli.parse_words(tree, words)? }
         try {

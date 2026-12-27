@@ -48,3 +48,36 @@ priv fn feed(mut child: std.sys.IoChild, input: [u8]) fails { std.sys.IoError } 
         e => fail e,
     }
 }
+
+/// Runs `program` with the terminal attached and `added` in its environment, and answers its exit
+/// status.
+pub fn run_attached(program: str, args: Vec<str>, added: Vec<(str, str)>) -> u8 needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
+    let command = std.sys.command(program)
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    for arg in args { std.sys.arg(mut command, arg) }
+    if !added.is_empty() {
+        let entries: Vec<str> = []
+        for known in std.sys.Env.vars() {
+            if !added.any({ a => a.0 == known.0 }) { entries.push("${known.0}=${known.1}") }
+        }
+        for entry in added { entries.push("${entry.0}=${entry.1}") }
+        command.env = .Some(entries)
+    }
+    let ran = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail bb.stop("$program isn't installed or isn't on PATH"),
+        e => fail bb.io_stop(e),
+    }
+    if ran.status is .Code(code) { code } else { 1 }
+}
+
+/// A POSIX shell, for what the user wrote in one. On Windows it comes with git, often off PATH.
+pub fn find_sh() -> str needs { std.sys.Fs, std.sys.Process } fails { bb.Stop } {
+    if !(std.os.target() is .Windows) { return "sh" }
+    let place = run("git", ["--exec-path"], "")?.text()
+    for up in ["../../../bin/sh.exe", "../../bin/sh.exe"] {
+        let path = std.path.normalize("$place/$up")
+        if std.sys.Fs.exists(path) catch { _ => false } { return path }
+    }
+    fail bb.stop("unable to locate sh.exe, which comes with Git for Windows")
+}

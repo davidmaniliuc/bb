@@ -1,0 +1,73 @@
+namespace bb.custom
+
+/// What a command line asks for, once the user's own commands are looked up.
+pub enum Meaning {
+    /// One of bb's own commands, with aliases expanded.
+    Words { words: Vec<str> }
+    Shell { script: str, args: Vec<str> }
+    Program { extension: Extension, args: Vec<str> }
+}
+
+pub fn meaning_of(tree: bb.cli.Tree, words: Vec<str>) -> Meaning needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
+    let now = words.clone()
+    // An alias may lead to another. The limit ends a circle.
+    for _ in 0..10 {
+        let at = unknown_at(tree, now) ?? return Meaning.Words { words: now }
+        let name = std.text.join(now.slice(0, at + 1), " ")
+        let args = now.slice(at + 1, now.len())
+        let expansion = alias(bb.platform.load_settings()?, name) ?? {
+            if at == 0 && find_extension(name)? is .Some(extension) { return Meaning.Program { extension, args } }
+            return Meaning.Words { words: now }
+        }
+        if expansion.starts_with("!") { return Meaning.Shell { script: expansion[1..].clone(), args } }
+        now = expand(expansion, args)?
+    }
+    fail bb.stop("the alias ${words[0]} leads back to itself")
+}
+
+/// Where the first word is that should be a command of `tree` and isn't.
+priv fn unknown_at(tree: bb.cli.Tree, words: Vec<str>) -> Option<u64> {
+    let at: u64 = 0
+    for i in 0..words.len() {
+        if words[i].starts_with("-") || words[i] == "help" || tree.children(at).is_empty() { return .None }
+        at = tree.child(at, words[i]) ?? return .Some(i)
+    }
+    .None
+}
+
+pub fn alias(settings: bb.platform.Settings, name: str) -> Option<str> {
+    for known in settings.aliases {
+        if known.name == name { return .Some(known.expansion.clone()) }
+    }
+    .None
+}
+
+/// `expansion` as words, with `args` in place of `$1`, `$2`, or at the end when it has none.
+priv fn expand(expansion: str, args: Vec<str>) -> Vec<str> fails { bb.Stop } {
+    let text = expansion.clone()
+    let extra: Vec<str> = []
+    for i in 0..args.len() {
+        if expansion.contains("$$") { text = text.replace("$$${i + 1}", args[i]) } else { extra.push(args[i].clone()) }
+    }
+    for digit in 1..10 {
+        if expansion.contains("$$$digit") && args.len() < digit { fail bb.stop("not enough arguments for alias: $text") }
+    }
+    let out = bb.text.shell_words(text) catch { _ => fail bb.stop("the alias has a quote that isn't closed: $text") }
+    for arg in extra { out.push(arg.clone()) }
+    out
+}
+
+/// Whether `name` could be an alias: one new word, alone or after a group such as `pr`.
+pub fn is_free(tree: bb.cli.Tree, name: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
+    let words = bb.text.shell_words(name) catch { _ => return false }
+    if words.is_empty() || std.text.join(words, " ") != name { return false }
+    unknown_at(tree, words) == .Some(words.len() - 1) && find_extension(name)?.is_none()
+}
+
+/// Whether `expansion` starts with something that runs.
+pub fn is_runnable(tree: bb.cli.Tree, settings: bb.platform.Settings, expansion: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
+    if expansion.starts_with("!") { return true }
+    let words = bb.text.shell_words(expansion) catch { _ => return false }
+    if words.is_empty() { return false }
+    tree.child(0, words[0]).is_some() || alias(settings, words[0]).is_some() || find_extension(words[0])?.is_some()
+}

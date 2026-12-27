@@ -1,0 +1,82 @@
+namespace bb.cli
+
+/// A word the shell can offer, and what it means.
+pub struct Offer {
+    word: str
+    help: str
+}
+
+/// What could stand where `current` is, after the finished words `before`. `added` are the user's
+/// own commands. Nothing means the shell should offer files.
+pub fn offers(tree: Tree, before: Vec<str>, current: str, added: Vec<Offer>) -> Vec<Offer> {
+    let at: u64 = 0
+    let waiting: Option<Flag> = .None
+    let has_args = false
+    for word in before {
+        if waiting.is_some() {
+            waiting = .None
+        } else if word.starts_with("-") {
+            waiting = taking_value(tree, at, word)
+        } else if !has_args && tree.child(at, word) is .Some(next) {
+            at = next
+        } else {
+            has_args = true
+        }
+    }
+    let found: Vec<Offer> = []
+    if waiting is .Some(flag) {
+        if flag.name == "json" {
+            // The fields already typed stay in front.
+            let typed = bb.text.comma_list(current)
+            if !current.ends_with(",") { let _ = typed.pop() ?? "" }
+            let front = if typed.is_empty() { "" } else { "${std.text.join(typed, ",")}," }
+            for field in tree.commands[at].json_fields {
+                if !typed.contains(field) { found.push(Offer { word: "$front$field", help: "" }) }
+            }
+        } else {
+            for word in choices_in(flag.help) { found.push(Offer { word: word.clone(), help: "" }) }
+        }
+    } else if current.starts_with("-") {
+        let flags = tree.commands[at].flags.clone()
+        for flag in tree.inherited(at) { flags.push(flag.clone()) }
+        let known = if support_of(tree.commands[at]) is .Ready(names) { names.clone() } else { [] }
+        for flag in flags {
+            if flag.name is "repo" | "help" || known.contains(flag.name) { found.push(Offer { word: "--${flag.name}", help: flag.help.clone() }) }
+        }
+    } else if !has_args {
+        for i in tree.children(at) {
+            if tree.commands[i].group != "HIDDEN" && works(tree, i) { found.push(Offer { word: tree.commands[i].name(), help: tree.commands[i].summary.clone() }) }
+        }
+        if at == 0 {
+            for offer in added { found.push(offer.clone()) }
+        }
+    }
+    found.retain({ o => o.word.starts_with(current) })
+    found
+}
+
+/// Whether command `at`, or one under it, can run.
+priv fn works(tree: Tree, at: u64) -> bool {
+    let below = tree.children(at)
+    if below.is_empty() { return support_of(tree.commands[at]) is .Ready(_) }
+    below.any({ i => works(tree, i) })
+}
+
+/// The flag `word` spells, when its value is the next word.
+priv fn taking_value(tree: Tree, at: u64, word: str) -> Option<Flag> {
+    if word.contains("=") { return .None }
+    let flags = tree.commands[at].flags.clone()
+    for flag in tree.inherited(at) { flags.push(flag.clone()) }
+    for flag in flags {
+        if (word == "--${flag.name}" || word == "-${flag.short}") && !flag.value.is_empty() && flag.value_when_bare().is_none() { return .Some(flag.clone()) }
+    }
+    .None
+}
+
+/// The values in a help text such as `Filter by state: {open|closed|all}`.
+priv fn choices_in(help: str) -> Vec<str> {
+    let (_, after) = bb.text.cut(help, "{")
+    let (inside, end) = bb.text.cut(after ?? "", "}")
+    if end.is_none() || !inside.contains("|") { return [] }
+    inside.split("|")
+}

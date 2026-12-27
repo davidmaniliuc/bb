@@ -1,0 +1,160 @@
+/// `bb extension`: programs called `bb-NAME`, each in a git repository of that name.
+namespace bb.commands.extension
+
+pub fn list() needs { bb.System } fails { bb.Stop } {
+    let all = bb.custom.extensions()?
+    if all.is_empty() { return bb.platform.nothing("no installed extensions found") }
+    let table = bb.output.Table { headers: ["name", "repo", "version"] }
+    for extension in all {
+        let address = git_in(extension, ["config", "remote.origin.url"]) catch { _ => "" }
+        table.rows.push([
+            bb.output.plain("bb ${extension.name}"),
+            bb.output.plain(if bb.repo.repo_of_url(address) is .Some(repo) { repo.full_name() } else { "" }),
+            bb.output.plain(if extension.is_local { "" } else { version(extension) }),
+        ])
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn git_in(extension: bb.custom.Extension, args: Vec<str>) -> str needs { std.sys.Process } fails { bb.Stop } {
+    let words: Vec<str> = ["-C", extension.folder.clone()]
+    for arg in args { words.push(arg.clone()) }
+    bb.platform.git(words)?
+}
+
+priv fn version(extension: bb.custom.Extension) -> str needs { std.sys.Process } {
+    git_in(extension, ["rev-parse", "--short=8", "HEAD"]) catch { _ => "" }
+}
+
+/// Refuses a repository name that can't be an extension's, and answers the command it would add.
+priv fn check_name(repo_name: str) -> str needs { bb.System } fails { bb.Stop } {
+    if !repo_name.starts_with("bb-") || repo_name == "bb-" { fail bb.stop("extension name must start with `bb-`") }
+    for c in repo_name.lower().chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') { fail bb.stop("${bb.text.quoted(repo_name)} can't be an extension's name") }
+    }
+    let name = repo_name["bb-".len()..].clone()
+    if bb.cli.command_tree().child(0, name).is_some() || name is "help" | "__complete" { fail bb.stop("${bb.text.quoted(name)} matches the name of a built-in command or alias") }
+    name
+}
+
+pub fn install(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() { fail bb.stop("must specify a repository to install from") }
+    if call.args.len() > 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let dir = bb.custom.extensions_dir()?
+    if call.args[0] == "." {
+        if call.given("pin") { fail bb.stop("local extensions cannot be pinned") }
+        let here = std.sys.Fs.resolve(".") catch { e => fail bb.io_stop(e) }
+        let words = here.replace("\\", "/").split("/")
+        let full = words[words.len() - 1].clone()
+        let name = check_name(full)?
+        if bb.custom.find_extension(name)?.is_some() { fail bb.stop("there is already an installed extension that provides the ${bb.text.quoted(name)} command") }
+        let _ = bb.platform.save(here, std.path.join(dir, full), "", false)?
+        if !(std.sys.Fs.exists(std.path.join(here, full)) catch { _ => false }) { bb.platform.warn("an extension has been installed but there is no executable: executable file named ${bb.text.quoted(full)} in $here is required to run the extension after install") }
+        return
+    }
+    let repo = bb.repo.parse_repo(call.args[0])?
+    let name = check_name(repo.slug)?
+    if bb.custom.find_extension(name)? is .Some(extension) {
+        if call.on("force") { return upgrade_one(extension, true, false)? }
+        let address = git_in(extension, ["config", "remote.origin.url"]) catch { _ => "" }
+        if bb.repo.repo_of_url(address) == .Some(repo.clone()) { return bb.platform.warn("Extension ${repo.full_name()} is already installed") }
+        fail bb.stop("there is already an installed extension that provides the ${bb.text.quoted(name)} command")
+    }
+    std.sys.Fs.make_dir_all(dir) catch { e => fail bb.io_stop(e) }
+    let folder = std.path.join(dir, repo.slug)
+    let extension = bb.custom.Extension { name, folder: folder.clone(), is_local: false }
+    try {
+        bb.platform.git_clone(repo.clone_url(bb.account.git_protocol()?), folder, [])?
+        if call.text("pin") is .Some(ref) {
+            let commit = git_in(extension, ["rev-parse", "--verify", "--quiet", "--end-of-options", "$ref^{commit}"]) catch {
+                _ => git_in(extension, ["rev-parse", "--verify", "--quiet", "--end-of-options", "refs/remotes/origin/$ref^{commit}"]) catch { _ => fail bb.stop("$ref does not exist in ${repo.full_name()}") },
+            }
+            // Not being on a branch is what marks a pinned extension.
+            let _ = git_in(extension, ["checkout", "--quiet", "--detach", commit])?
+        }
+        if !(std.sys.Fs.exists(extension.program()) catch { _ => false }) { fail bb.stop("extension is not installable: no script called ${repo.slug} found in ${repo.full_name()}") }
+    } catch { e => {
+        std.sys.Fs.remove_tree(folder) catch { _ => {} }
+        fail e
+    } }
+    bb.platform.told("Installed extension ${call.args[0]}")?
+    if call.text("pin") is .Some(ref) { bb.platform.told("Pinned extension at $ref")? }
+}
+
+priv fn installed(name: str) -> bb.custom.Extension needs { bb.System } fails { bb.Stop } {
+    let words = name.split("/")
+    bb.custom.find_extension(words[words.len() - 1])? ?? fail bb.stop("no extension matched ${bb.text.quoted(name)}")
+}
+
+pub fn remove(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let extension = installed(call.args[0])?
+    // For a local extension this is the file that points to it, and its folder stays.
+    let place = std.path.join(bb.custom.extensions_dir()?, "bb-${extension.name}")
+    std.sys.Fs.remove_tree(place) catch { e => fail bb.io_stop(e) }
+    bb.platform.told("Removed extension ${extension.name}")?
+}
+
+pub fn exec(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() { fail bb.stop("requires at least 1 arg(s), only received 0") }
+    let code = installed(call.args[0])?.run(call.args.slice(1, call.args.len()))?
+    if code != 0 { fail bb.silent(code) }
+}
+
+pub fn upgrade(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let all = call.on("all")
+    if call.args.is_empty() && !all { fail bb.misuse("specify an extension to upgrade or `--all`") }
+    if !call.args.is_empty() && all { fail bb.misuse("cannot use `--all` with extension name") }
+    if call.args.len() > 1 { fail bb.misuse("too many arguments") }
+    if !all { return upgrade_one(installed(call.args[0])?, call.on("force"), call.on("dry-run"))? }
+    let extensions = bb.custom.extensions()?
+    if extensions.is_empty() { return bb.platform.nothing("no installed extensions found") }
+    let has_failed = false
+    for extension in extensions {
+        upgrade_one(extension, call.on("force"), call.on("dry-run")) catch { bb.Stop { message, .. } => {
+            bb.platform.failed("Failed upgrading extension ${extension.name}: $message")
+            has_failed = true
+        } }
+    }
+    if has_failed { fail bb.silent(1) }
+}
+
+priv fn upgrade_one(extension: bb.custom.Extension, force: bool, only_looking: bool) needs { bb.System } fails { bb.Stop } {
+    let say = "[${extension.name}]: "
+    if extension.is_local { return bb.platform.print("${say}local extensions can not be upgraded\n")? }
+    let is_pinned = (git_in(extension, ["symbolic-ref", "--quiet", "HEAD"]) catch { _ => "" }).is_empty()
+    if is_pinned && !force { return bb.platform.print("${say}pinned extensions can not be upgraded\n")? }
+    let _ = git_in(extension, ["fetch", "--quiet", "origin", "HEAD"])?
+    let old = version(extension)
+    let new = git_in(extension, ["rev-parse", "--short=8", "FETCH_HEAD"])?
+    if old == new { return bb.platform.print("${say}already up to date\n")? }
+    if only_looking { return bb.platform.print("${say}would have upgraded from $old to $new\n")? }
+    if force {
+        let _ = git_in(extension, ["reset", "--quiet", "--hard", "FETCH_HEAD"])?
+    } else {
+        let _ = git_in(extension, ["merge", "--quiet", "--ff-only", "FETCH_HEAD"])?
+    }
+    bb.platform.print("${say}upgraded from $old to $new\n")?
+}
+
+pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    if call.args.is_empty() && !bb.platform.can_prompt() { fail bb.misuse("extension name required when not running interactively") }
+    let given = if call.args.is_empty() { bb.platform.ask("Extension name:", "")? } else { call.args[0].clone() }
+    let full = if given.starts_with("bb-") { given } else { "bb-$given" }
+    let name = check_name(full)?
+    if std.sys.Fs.exists(full) catch { e => fail bb.io_stop(e) } { fail bb.stop("$full already exists") }
+    let _ = bb.platform.git(["init", "--quiet", full.clone()])?
+    let script = "#!/usr/bin/env bash\nset -e\n\necho \"Hello $full!\"\n\n# Pass arguments through to another command:\n# bb pr list \"$$@\"\n\n# Read from the API:\n# bb api user --jq .display_name\n"
+    let _ = bb.platform.save(script, std.path.join(full, full), "", false)?
+    let _ = bb.platform.git(["-C", full.clone(), "add", "--chmod=+x", full.clone()])?
+    // Taking the file back out of the index makes it runnable here too.
+    let _ = bb.platform.git(["-C", full.clone(), "checkout-index", "--force", full.clone()])?
+    let has_commit = bb.platform.git_succeeds(["-C", full.clone(), "commit", "--quiet", "-m", "initial commit"])?
+    bb.platform.told("Created directory $full")?
+    bb.platform.told("Initialized git repository")?
+    if has_commit { bb.platform.told("Made initial commit")? } else { bb.platform.warn("Couldn't make the first commit; commit the files yourself") }
+    if std.sys.Stdio.is_tty(1) {
+        bb.platform.print("\n$full is ready for development!\n\nNext Steps\n- run 'cd $full; bb extension install .; bb $name' to see your new extension in action\n- run 'bb repo create' to share your extension with others\n")?
+    }
+}

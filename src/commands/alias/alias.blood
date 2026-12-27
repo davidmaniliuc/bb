@@ -1,0 +1,107 @@
+/// `bb alias`: the user's own names for commands.
+namespace bb.commands.alias
+
+pub fn list() needs { bb.System } fails { bb.Stop } {
+    let aliases = bb.platform.load_settings()?.aliases.clone()
+    if aliases.is_empty() { return bb.platform.nothing("no aliases configured") }
+    aliases.sort_by({ a, b => if a.name < b.name { .Less } else { .Greater } })
+    for alias in aliases { bb.platform.print("${yaml_text(alias.name)}: ${yaml_text(alias.expansion)}\n")? }
+}
+
+/// `text` as YAML: as it is when that is safe, else in quotes, which YAML reads as JSON does.
+priv fn yaml_text(text: str) -> str {
+    let is_safe = !text.is_empty() && text.trim() == text && !text.ends_with(":")
+    for mark in ["\n", ": ", " #", "\t", "\\"] {
+        if text.contains(mark) { is_safe = false }
+    }
+    if is_safe {
+        let c = text.byte(0)
+        is_safe = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+    }
+    let keywords: Vec<str> = ["true", "false", "null", "yes", "no", "on", "off"]
+    if keywords.contains(text.lower()) { is_safe = false }
+    if is_safe { text.clone() } else { std.json.encode<str>(text) }
+}
+
+pub fn set(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 2 { fail bb.stop("accepts 2 arg(s), received ${call.args.len()}") }
+    let name = call.args[0].clone()
+    let expansion = if call.args[1] == "-" { bb.platform.read_text_file("-")?.trim() } else { call.args[1].clone() }
+    if call.on("shell") && !expansion.starts_with("!") { expansion = "!$expansion" }
+    let tty = std.sys.Stdio.is_tty(1)
+    if tty { std.sys.Stdio.eprintln("- Creating alias for ${bold(name)}: ${bold(expansion)}") }
+    let settings = bb.platform.load_settings()?
+    let is_change = add(mut settings, name, expansion, call.on("clobber")) catch { bb.Stop { message, .. } => {
+        bb.platform.failed("Could not create alias ${bold(name)}: $message")
+        fail bb.silent(1)
+    } }
+    bb.platform.save_settings(settings)?
+    if tty { if is_change { bb.platform.warn("Changed alias ${bold(name)}") } else { bb.platform.done("Added alias ${bold(name)}") } }
+}
+
+priv fn bold(text: str) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc } { bb.platform.styled(text, "1", 2) }
+
+/// Adds an alias, and answers whether it replaced one.
+priv fn add(mut settings: bb.platform.Settings, name: str, expansion: str, replacing: bool) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
+    let tree = bb.cli.command_tree()
+    let is_taken = bb.custom.alias(settings, name).is_some()
+    if is_taken && !replacing { fail bb.stop("name already taken, use the --clobber flag to overwrite it") }
+    if !is_taken && !bb.custom.is_free(tree, name)? { fail bb.stop("already a bb command or extension") }
+    if !bb.custom.is_runnable(tree, settings, expansion)? { fail bb.stop("expansion does not correspond to a bb command, extension, or alias") }
+    settings.aliases.retain({ a => a.name != name })
+    settings.aliases.push(bb.platform.Alias { name: name.clone(), expansion: expansion.clone() })
+    is_taken
+}
+
+pub fn delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let all = call.on("all")
+    if call.args.is_empty() && !all { fail bb.misuse("specify an alias to delete or `--all`") }
+    if !call.args.is_empty() && all { fail bb.misuse("cannot use `--all` with alias name") }
+    if call.args.len() > 1 { fail bb.misuse("too many arguments") }
+    let settings = bb.platform.load_settings()?
+    let gone = settings.aliases.clone()
+    if !all { gone.retain({ a => a.name == call.args[0] }) }
+    if gone.is_empty() && all { return bb.platform.nothing("no aliases configured") }
+    if gone.is_empty() { fail bb.stop("no such alias ${call.args[0]}") }
+    settings.aliases.retain({ a => !gone.contains(a) })
+    bb.platform.save_settings(settings)?
+    if !std.sys.Stdio.is_tty(1) { return }
+    for alias in gone { bb.platform.removed("Deleted alias ${alias.name}; was ${alias.expansion}") }
+}
+
+pub fn import_file(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    if call.args.is_empty() && std.sys.Stdio.is_tty(0) { fail bb.misuse("no filename passed and nothing on STDIN") }
+    let from = if call.args.is_empty() { "-" } else { call.args[0].clone() }
+    let doc = yaml.parse(bb.platform.read_text_file(from)?) catch { _ => fail bb.stop("$from isn't valid YAML") }
+    let tty = std.sys.Stdio.is_tty(1)
+    if tty { std.sys.Stdio.eprintln(if from == "-" { "- Importing aliases from standard input" } else { "- Importing aliases from file ${bb.text.quoted(from)}" }) }
+    let settings = bb.platform.load_settings()?
+    for entry in members(doc) {
+        try {
+            let is_change = add(mut settings, entry.0, entry.1, call.on("clobber"))?
+            if tty { if is_change { bb.platform.warn("Changed alias ${bold(entry.0)}") } else { bb.platform.done("Added alias ${bold(entry.0)}") } }
+        } catch { bb.Stop { message, .. } => if tty { bb.platform.failed("Could not import alias ${bold(entry.0)}: $message") } }
+    }
+    bb.platform.save_settings(settings)?
+}
+
+/// The keys and values of a YAML mapping.
+priv fn members(doc: yaml.Doc) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(root) = doc.root_id() else { return out }
+    // Children alternate between a key and its value.
+    let key: Option<str> = .None
+    let next = doc.first_child(root)
+    while next is .Some(node) {
+        let text = doc.as_str(node) ?? ""
+        if key is .Some(name) {
+            out.push((name.clone(), text))
+            key = .None
+        } else {
+            key = .Some(text)
+        }
+        next = doc.next_child(root, node)
+    }
+    out
+}

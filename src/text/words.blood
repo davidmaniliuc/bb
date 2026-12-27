@@ -1,0 +1,40 @@
+namespace bb.text
+
+/// Splits `text` into words as a shell would, without expanding anything. Fails on a quote that
+/// is never closed.
+pub fn shell_words(text: str) -> Vec<str> fails { std.Malformed } {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let has_word = false
+    // The open quote, or 0.
+    let quote: u8 = 0
+    let is_escaped = false
+    // Everything that matters here is ASCII, so other characters pass through byte by byte.
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if is_escaped {
+            // Inside double quotes a backslash only escapes these.
+            if quote == '"' && c != '"' && c != '\\' { word.push_byte('\\') }
+            word.push_byte(c)
+            is_escaped = false
+        } else if c == '\\' && quote != '\'' {
+            is_escaped = true
+            has_word = true
+        } else if quote != 0 {
+            if c == quote { quote = 0 } else { word.push_byte(c) }
+        } else if c == '"' || c == '\'' {
+            quote = c
+            has_word = true
+        } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if has_word { out.push(word.to_str()?) }
+            word.clear()
+            has_word = false
+        } else {
+            word.push_byte(c)
+            has_word = true
+        }
+    }
+    if quote != 0 || is_escaped { fail std.Malformed { at: text.len() } }
+    if has_word { out.push(word.to_str()?) }
+    out
+}

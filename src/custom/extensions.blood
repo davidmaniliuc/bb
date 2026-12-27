@@ -1,0 +1,58 @@
+/// Commands the user adds: aliases, and extensions, which are programs called `bb-NAME`.
+namespace bb.custom
+
+pub struct Extension {
+    /// Without `bb-`.
+    name: str
+    folder: str
+    /// Whether it is a folder of the user's own, that `bb extension install .` pointed to.
+    is_local: bool
+}
+
+pub fn extensions_dir() -> str needs { std.sys.Env } fails { bb.Stop } {
+    std.path.join(bb.platform.config_dir()?, "extensions")
+}
+
+pub fn extensions() -> Vec<Extension> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
+    let dir = extensions_dir()?
+    let out: Vec<Extension> = []
+    for entry in std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind: .NotFound, .. } => [],
+        e => fail bb.io_stop(e),
+    } {
+        if !entry.name.starts_with("bb-") { continue }
+        let place = std.path.join(dir, entry.name)
+        // An extension of the user's own is a file that says where its folder is.
+        let is_local = !(entry.kind is .Dir)
+        let folder = if is_local { bb.platform.read_text_file(place)?.trim() } else { place }
+        out.push(Extension { name: entry.name["bb-".len()..].clone(), folder, is_local })
+    }
+    out
+}
+
+pub fn find_extension(name: str) -> Option<Extension> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
+    let wanted = if name.starts_with("bb-") { name["bb-".len()..].clone() } else { name.clone() }
+    for extension in extensions()? {
+        if extension.name == wanted { return .Some(extension.clone()) }
+    }
+    .None
+}
+
+pub fn Extension.program(e: Extension) -> str { std.path.join(e.folder, "bb-${e.name}") }
+
+/// Runs it with the terminal attached and answers its exit status.
+pub fn Extension.run(e: Extension, args: Vec<str>) -> u8 needs { bb.System } fails { bb.Stop } {
+    let env: Vec<(str, str)> = [("BB_EXTENSION", "1")]
+    if !(std.os.target() is .Windows) { return bb.platform.run_attached(e.program(), args, env)? }
+    // Windows doesn't read the `#!` line of a script, and Git for Windows brings a shell that does.
+    let words: Vec<str> = ["-c", "command \"$$@\"", "--", e.program().replace("\\", "/")]
+    for arg in args { words.push(arg.clone()) }
+    bb.platform.run_attached(bb.platform.find_sh()?, words, env)?
+}
+
+/// Runs the shell command of an alias, with `args` as its `$1`, `$2`.
+pub fn run_shell(script: str, args: Vec<str>) -> u8 needs { bb.System } fails { bb.Stop } {
+    let words: Vec<str> = ["-c", script.clone(), "--"]
+    for arg in args { words.push(arg.clone()) }
+    bb.platform.run_attached(bb.platform.find_sh()?, words, [])?
+}

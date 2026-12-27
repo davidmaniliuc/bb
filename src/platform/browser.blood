@@ -1,9 +1,10 @@
 namespace bb.platform
 
-/// Opens `url` in the user's browser: BB_BROWSER, then BROWSER, then the system's own.
-pub fn open_browser(url: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bb.Stop } {
+/// Opens `url` in the user's browser: BB_BROWSER, what `bb config` says, BROWSER, then the system's own.
+pub fn open_browser(url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bb.Stop } {
     if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Opening $url in your browser.") }
-    let chosen = std.sys.Env.var_non_empty("BB_BROWSER") ?? std.sys.Env.var("BROWSER") ?? ""
+    let configured = load_settings()?.browser.clone()
+    let chosen = std.sys.Env.var_non_empty("BB_BROWSER") ?? if !configured.is_empty() { configured } else { std.sys.Env.var("BROWSER") ?? "" }
     let words: Vec<str> = []
     for word in chosen.split(" ") {
         if !word.is_empty() { words.push(word.clone()) }

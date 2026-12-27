@@ -1,0 +1,8 @@
+namespace bb.custom
+
+test "an alias takes its arguments where it says, or at the end" {
+    assert expand("pr view", ["-w", "12"])? == ["pr", "view", "-w", "12"]
+    assert expand("issue list --author=\"$$1\" --label='$$2 x'", ["ana", "b"])? == ["issue", "list", "--author=ana", "--label=b x"]
+    assert (try expand("issue list $$1 $$2", ["a"])).is_err()
+    assert (try expand("issue 'list", [])).is_err()
+}

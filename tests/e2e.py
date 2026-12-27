@@ -1185,5 +1185,125 @@ class Issues(Work):
             self.assertIn("Instead, ", self.bb("issue", command, "12", code=1).stderr)
 
 
+class Settings(Work):
+    def test_config(self):
+        self.assertEqual(self.bb("config", "list").stdout, "git_protocol=https\neditor=\nprompt=enabled\nbrowser=\n")
+        self.bb("config", "set", "editor", "vim -n")
+        self.assertEqual(self.bb("config", "get", "editor").stdout, "vim -n\n")
+        self.assertIn("valid values are 'https', 'ssh'", self.bb("config", "set", "git_protocol", "x", code=1).stderr)
+        self.assertIn('could not find key "x"', self.bb("config", "get", "x", code=1).stderr)
+        self.assertIn("nothing that \"pager\" would change", self.bb("config", "set", "pager", "less", code=1).stderr)
+        del self.env["BB_TOKEN"]
+        self.login()
+        self.bb("config", "set", "git_protocol", "ssh")
+        self.assertEqual(self.bb("config", "get", "git_protocol", "-h", "bitbucket.org").stdout, "ssh\n")
+
+    def test_aliases(self):
+        self.assertEqual(self.bb("alias", "list").stdout, "co: pr checkout\n")
+        self.answers["GET", f"{REPO}/pullrequests"] = {"values": []}
+        self.bb("alias", "set", "mine", "pr list --author=\"$1\" --state $2")
+        self.assertIn("not enough arguments for alias", self.bb("mine", "x", code=1).stderr)
+        self.bb("alias", "set", "pr all", "pr list -s all")
+        self.bb("pr", "all", "--json", "number")
+        self.assertIn("/pullrequests", self.last()["path"])
+        self.assertIn("already a bb command", self.bb("alias", "set", "pr", "repo view", code=1).stderr)
+        self.assertIn("name already taken", self.bb("alias", "set", "mine", "repo view", code=1).stderr)
+        self.assertIn("does not correspond to a bb command", self.bb("alias", "set", "y", "nothing here", code=1).stderr)
+        self.bb("alias", "set", "mine", "loop", "--clobber", code=1)
+        self.bb("alias", "set", "loop", "mine x")
+        self.bb("alias", "set", "mine", "loop", "--clobber")
+        self.assertIn("leads back to itself", self.bb("loop", code=1).stderr)
+        self.bb("alias", "set", "--shell", "say", 'echo "$1-$2" | tr a-z A-Z; exit 3')
+        self.assertEqual(self.bb("say", "one", "two words", code=3).stdout, "ONE-TWO WORDS\n")
+        self.bb("alias", "import", "-", stdin="b: '!echo: x'\nbad: nothing\n")
+        listed = self.bb("alias", "list").stdout
+        self.assertIn('b: "!echo: x"\n', listed)
+        self.assertNotIn("bad", listed)
+        self.bb("alias", "delete", "b")
+        self.assertIn("no such alias b", self.bb("alias", "delete", "b", code=1).stderr)
+        self.bb("alias", "delete", "--all")
+        self.assertEqual(self.bb("alias", "list").stdout, "")
+
+    def test_extensions(self):
+        self.git("config", "--global", "user.name", "Ana")
+        self.git("config", "--global", "user.email", "ana@example.com")
+        self.bb("extension", "create", "hi")
+        source = self.repo / "bb-hi"
+        self.assertEqual(self.git("-C", str(source), "ls-files", "--stage").split()[0], "100755")
+        (source / "bb-hi").write_text('#!/bin/sh\necho "$BB_EXTENSION $# $2"\nexit 5\n', encoding="utf-8", newline="\n")
+        self.git("-C", str(source), "commit", "-qam", "two")
+        self.git("config", "--global", f"url.{source.as_posix()}.insteadOf", "https://bitbucket.org/acme/bb-hi.git")
+        self.bb("extension", "install", "acme/bb-hi")
+        self.assertEqual(self.bb("hi", "a", "b c", "--json", code=5).stdout, "1 3 b c\n")
+        self.assertEqual(self.bb("extension", "exec", "hi", code=5).stdout, "1 0 \n")
+        self.assertRegex(self.bb("extension", "list").stdout, r"^bb hi\tacme/bb-hi\t[0-9a-f]{8}\n$")
+        self.assertIn("already installed", self.bb("extension", "install", "acme/bb-hi").stderr)
+        self.assertIn("already up to date", self.bb("extension", "upgrade", "hi").stdout)
+        (source / "new").write_text("x")
+        self.git("-C", str(source), "add", "new")
+        self.git("-C", str(source), "commit", "-qm", "three")
+        self.assertIn("would have upgraded", self.bb("extension", "upgrade", "--all", "--dry-run").stdout)
+        self.assertIn("upgraded from", self.bb("extension", "upgrade", "bb-hi").stdout)
+        self.bb("extension", "remove", "hi")
+        self.assertIn("unknown command", self.bb("hi", code=1).stderr)
+        self.bb("extension", "install", "acme/bb-hi", "--pin", "HEAD~1")
+        self.assertIn("pinned extensions", self.bb("extension", "upgrade", "hi").stdout)
+        self.bb("extension", "remove", "hi")
+        self.bb("extension", "install", ".", cwd=source)
+        self.bb("hi", code=5)
+        self.bb("extension", "remove", "hi")
+        self.assertTrue((source / "bb-hi").exists())
+        self.assertIn("must start with `bb-`", self.bb("extension", "install", "acme/shop", code=1).stderr)
+        self.assertIn("built-in command", self.bb("extension", "install", "acme/bb-pr", code=1).stderr)
+
+    def test_browse(self):
+        def page(*words, cwd=None):
+            return self.bb("browse", "-n", *words, **({"cwd": cwd} if cwd else {})).stdout.strip().removeprefix("https://bitbucket.org/acme/shop")
+        self.answers["GET", REPO] = {"mainbranch": {"name": "main"}}
+        self.answers["GET", f"{REPO}/refs/branches/feature%2Fx"] = {"target": {"hash": FULL}}
+        self.assertEqual([page(), page("12"), page("abcdef1"), page("-s"), page("-a")], ["", "/pull-requests/12", "/commits/abcdef1", "/admin", "/pipelines"])
+        self.assertEqual(page("a b/c.py:3-9"), "/src/main/a%20b/c.py#lines-3:9")
+        self.assertEqual(page("c.py:3", "--blame", "-b", "dev"), "/annotate/dev/c.py#lines-3")
+        self.assertEqual(page("c.py", "-b", "feature/x"), f"/src/{FULL}/c.py?at=feature%2Fx")
+        (self.repo / "sub").mkdir(exist_ok=True)
+        self.assertEqual(page("../x.py", cwd=self.repo / "sub"), "/src/main/x.py")
+        self.assertEqual(page("x.py", cwd=self.repo / "sub"), "/src/main/sub/x.py")
+        self.commit("one")
+        self.assertEqual(page("-c"), "/src/" + self.git("rev-parse", "HEAD").strip() + "/")
+
+    def test_org_list(self):
+        self.answers["GET", "/user/workspaces"] = {"values": [{"workspace": {"slug": "acme"}}, {"workspace": {"slug": "bee"}}]}
+        self.assertEqual(self.bb("org", "list").stdout, "acme\nbee\n")
+
+    def offers(self, *before, now=""):
+        return [line.split("\t")[0] for line in self.bb("__complete", *before, "=" + now).stdout.splitlines()]
+
+    def test_offers(self):
+        self.assertIn("pr", self.offers())
+        self.assertIn("co", self.offers(now="c"))
+        self.assertNotIn("codespace", self.offers())
+        self.assertEqual(self.offers("pr", now="che"), ["checkout", "checks"])
+        self.assertEqual(self.offers("pr", "list", "--state"), ["open", "closed", "merged", "all"])
+        self.assertEqual(self.offers("pr", "list", now="--js"), ["--json"])
+        self.assertEqual(self.offers("pr", "list", "--json", now="title,numb"), ["title,number"])
+        self.assertEqual(self.offers("pr", "view", now="x"), [])
+
+    def test_completion_in_real_shells(self):
+        env = self.env | {"PATH": f"{BB.parent}{os.pathsep}{self.env['PATH']}"}
+        def shell(*words, stdin):
+            return subprocess.run(words, input=stdin, env=env, cwd=self.repo, capture_output=True, text=True, timeout=60).stdout.split()
+        if os.name != "nt":
+            script = self.bb("completion", "-s", "bash").stdout
+            self.assertEqual(shell("bash", stdin=script + '\nCOMP_WORDS=(bb pr che); COMP_CWORD=2; _bb; echo "${COMPREPLY[@]}"\nCOMP_WORDS=(bb pr ""); _bb; echo "${#COMPREPLY[@]}"\n')[:2], ["checkout", "checks"])
+        if shutil.which("zsh"):
+            script = "compdef() { :; }; _describe() { print -l -- ${(P)2}; }; _files() { echo files; }\n" + self.bb("completion", "-s", "zsh").stdout
+            shown = shell("zsh", "-f", stdin=script + "\nwords=(bb pr che); CURRENT=3; _bb\nwords=(bb pr view x); CURRENT=4; _bb\n")
+            self.assertEqual([w.split(":")[0] for w in shown if w.startswith(("checkout:", "checks:", "files"))], ["checkout", "checks", "files"])
+        if shutil.which("pwsh"):
+            script = self.bb("completion", "-s", "powershell").stdout
+            line = "[Management.Automation.CommandCompletion]::CompleteInput('bb pr che', 9, $null).CompletionMatches.CompletionText"
+            self.assertEqual(shell("pwsh", "-NoProfile", "-Command", script + "\n" + line, stdin=""), ["checkout", "checks"])
+
+
 if __name__ == "__main__":
     unittest.main()

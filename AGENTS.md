@@ -17,6 +17,7 @@ A module uses only those below it in this list.
 |---|---|
 | `src/main.blood`, `src/commands/dispatch.blood` | Entry point, and the match from a command to its handler |
 | `src/commands/<group>/` | One folder per command group, split into files by command |
+| `src/custom/` | Aliases and extensions, the commands a person adds |
 | `src/output/` | Tables, `--json`, `--jq` |
 | `src/jira/` | Jira sites, projects and issues, in gh's words |
 | `src/pipelines/` | Runs, jobs, definitions and variables of Bitbucket Pipelines, in gh's words |
@@ -24,7 +25,7 @@ A module uses only those below it in this list.
 | `src/repo/` | Which repository a command works on |
 | `src/api/` | HTTP through `curl`, and calls to Bitbucket |
 | `src/account/`, `src/secrets/` | Accounts file and credentials; the system's own store for tokens |
-| `src/platform/` | Processes, git, terminal, paths. Anything that differs between systems goes here or in `src/secrets/` |
+| `src/platform/` | Processes, git, terminal, paths, and the settings `bb config` changes. Anything that differs between systems goes here or in `src/secrets/` |
 | `src/cli/` | Command tree, parser, help, support table |
 | `src/json/`, `src/text/`, `src/stop.blood`, `src/bb.blood` | Helpers everything may use |
 

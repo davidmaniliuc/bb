@@ -21,7 +21,13 @@ pub fn help_topic(name: str) -> Option<str> {
 
             BB_WORKSPACE: the workspace to use for repositories named without one.
 
-            BB_BROWSER, BROWSER (in order of precedence): the program that opens web pages.
+            BB_BROWSER, BROWSER: the program that opens web pages. `bb config set browser` comes
+            between the two.
+
+            BB_EDITOR: the program to write texts in. Next come `bb config set editor`, then git's
+            own choice.
+
+            BB_PROMPT_DISABLED: set to any value so that bb never asks questions.
 
             BB_CONFIG_DIR: where bb keeps its files. The default is $$XDG_CONFIG_HOME/bb, then
             %AppData%\\bb on Windows and ~/.config/bb elsewhere.

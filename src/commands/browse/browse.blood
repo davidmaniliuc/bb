@@ -1,0 +1,76 @@
+namespace bb.commands.browse
+
+pub fn browse(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    let places = ["branch", "commit", "releases", "settings", "wiki", "actions"]
+    if [p.clone() for p in places if call.given(p)].len() > 1 { fail bb.misuse("specify only one of ${std.text.join(["`--$p`" for p in places], ", ")}") }
+    if !call.args.is_empty() && ["releases", "settings", "wiki", "actions"].any({ p => call.on(p) }) { fail bb.misuse("arguments not supported when using this flag") }
+    let repo = bb.repo.base_repo(call)?
+    let page = section(repo, call)?
+    let url = if page.is_empty() { repo.web_url() } else { "${repo.web_url()}/$page" }
+    if call.on("no-browser") {
+        let _ = bb.repo.details(repo)?
+        return bb.platform.print("$url\n")?
+    }
+    bb.platform.open_browser(url)?
+}
+
+priv fn section(repo: bb.repo.Repo, call: bb.cli.Call) -> str needs { bb.System } fails { bb.Stop } {
+    for place in [("releases", "downloads/"), ("settings", "admin"), ("wiki", "wiki"), ("actions", "pipelines")] {
+        if call.on(place.0) { return place.1.clone() }
+    }
+    let ref = call.text("branch") ?? call.text("commit") ?? ""
+    if call.text("commit") == .Some("last") { ref = bb.platform.git(["rev-parse", "HEAD"])? }
+    let what = if call.args.is_empty() { "" } else { call.args[0].clone() }
+    if ref.is_empty() {
+        if what.is_empty() { return "" }
+        let number = if what.starts_with("#") { what[1..].clone() } else { what.clone() }
+        // GitHub numbers issues and pull requests together. Here a number is a pull request.
+        let digits: Option<u64> = try std.num.parse_u64(number)
+        if digits.is_some() { return "pull-requests/$number" }
+        if is_commit(what) { return "commits/$what" }
+        ref = bb.json.text_at(bb.repo.details(repo)?, "mainbranch.name")
+        if ref.is_empty() { fail bb.stop("${repo.full_name()} is empty") }
+    }
+    // Bitbucket would read the first part of `feature/x` as the branch, so that one goes by commit.
+    let at = ""
+    if ref.contains("/") {
+        at = "?at=${bb.api.escaped(ref)}"
+        ref = bb.repo.resolve_ref(repo, ref)?
+    }
+    let parts = what.split(":")
+    if parts.len() > 2 { fail bb.stop("invalid file argument: ${bb.text.quoted(what)}") }
+    let lines = ""
+    if parts.len() == 2 {
+        let (first, last) = bb.text.cut(parts[1], "-")
+        for number in [first.clone(), last.clone() ?? first.clone()] {
+            let _ = std.num.parse_u64(number) catch { _ => fail bb.stop("invalid file argument: ${bb.text.quoted(what)}") }
+        }
+        lines = "#lines-$first"
+        if last is .Some(end) && end != first { lines.push(":$end") }
+    }
+    let words: Vec<str> = []
+    for word in from_root(parts[0], call)?.split("/") {
+        if !word.is_empty() && word != "." { words.push(bb.api.escaped(word)) }
+    }
+    if call.on("blame") && words.is_empty() { fail bb.stop("`--blame` needs a file") }
+    "${if call.on("blame") { "annotate" } else { "src" }}/${bb.api.escaped(ref)}/${std.text.join(words, "/")}$at$lines"
+}
+
+/// `path` from the top of the repository. In a clone it was typed from the current folder.
+priv fn from_root(path: str, call: bb.cli.Call) -> str needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
+    let given = path.replace("\\", "/")
+    if given.is_empty() || given.starts_with("/") || call.given("repo") || std.sys.Env.var_non_empty("BB_REPO").is_some() { return given }
+    let prefix = bb.platform.git(["rev-parse", "--show-prefix"]) catch { _ => "" }
+    let whole = std.path.normalize("$prefix$given").replace("\\", "/")
+    if whole.starts_with("..") { "" } else { whole }
+}
+
+/// Whether `text` looks like a commit's hash.
+priv fn is_commit(text: str) -> bool {
+    if text.len() < 7 || text.len() > 64 { return false }
+    for c in text.chars() {
+        if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') { return false }
+    }
+    true
+}

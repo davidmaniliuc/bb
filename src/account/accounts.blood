@@ -79,28 +79,11 @@ pub fn load_accounts() -> Accounts needs { std.sys.Env, std.sys.Fs } fails { bb.
     }
 }
 
-/// Replaces the accounts file in one step. Only the owner can read it, from the moment it exists.
 pub fn save_accounts(accounts: Accounts) needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
-    let path = accounts_path()?
-    try {
-        std.sys.Fs.make_dir_all(bb.platform.config_dir()?)?
-        let file = std.sys.AtomicFile.create(path, 0o600)?
-        try {
-            file.write_all(std.json.encode_pretty<Accounts>(accounts))?
-        } catch {
-            e => {
-                std.sys.AtomicFile.abort(move file)
-                fail e
-            },
-        }
-        std.sys.AtomicFile.commit(move file)?
-    } catch {
-        std.sys.IoError { path, kind } => fail bb.io_stop(std.sys.IoError { path, kind }),
-        s => fail s,
-    }
+    bb.platform.save_private("hosts.json", std.json.encode_pretty<Accounts>(accounts))?
 }
 
-/// How the active account wants git to connect.
+/// How git should connect: what the active account says, else what `bb config` does.
 pub fn git_protocol() -> str needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
-    if load_accounts()?.active(bb.HOST) is .Some(account) { account.git_protocol.clone() } else { "https" }
+    if load_accounts()?.active(bb.HOST) is .Some(account) { account.git_protocol.clone() } else { bb.platform.load_settings()?.git_protocol.clone() }
 }

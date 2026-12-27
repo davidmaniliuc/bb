@@ -10,15 +10,20 @@ pub fn body_flag(call: bb.cli.Call, start: str) -> Option<str> needs { bb.System
     .None
 }
 
-/// Lets the user edit `start` in git's editor and answers the result. Git runs the editor, so
+/// Lets the user edit `start` and answers the result, in the editor that BB_EDITOR or `bb config`
+/// names, else in git's. Git runs the editor, so
 /// its own rules for choosing and quoting one apply on every system.
 pub fn edit_text(start: str) -> str needs { bb.System } fails { bb.Stop } {
     if !can_prompt() { fail bb.misuse("--editor or enabled prompt for editor configuration are not supported in non-tty mode") }
+    let configured = load_settings()?.editor.clone()
+    let editor = std.sys.Env.var_non_empty("BB_EDITOR") ?? configured
+    let env: Vec<(str, str)> = if editor.is_empty() { [] } else { [("GIT_EDITOR", editor)] }
     let folder = std.r#test.TempDir.with_prefix("bb-edit") catch { e => fail bb.io_stop(e) }
     let path = std.path.join(folder.path(), "BODY.md")
     let text = try {
         std.sys.write_text(path, start) catch { e => fail bb.io_stop(e) }
-        git_attached(["-c", "alias.bb-edit=!f() { eval \"$$(git var GIT_EDITOR) \\\"\\$$1\\\"\"; }; f", "bb-edit", path.clone()])?
+        let code = run_attached("git", ["-c", "alias.bb-edit=!f() { eval \"$$(git var GIT_EDITOR) \\\"\\$$1\\\"\"; }; f", "bb-edit", path.clone()], env)?
+        if code != 0 { fail bb.silent(1) }
         read_text_file(path)?
     } catch {
         e => {

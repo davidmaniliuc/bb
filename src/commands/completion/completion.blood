@@ -1,0 +1,95 @@
+/// `bb completion`. The scripts are small because they ask `bb __complete` what to offer, so
+/// they never fall behind the commands, the aliases or the extensions.
+namespace bb.commands.completion
+
+priv const BASH: str = r#"# bash completion for bb
+
+_bb() {
+    local line IFS=$'\n'
+    local before=("${COMP_WORDS[@]:1:COMP_CWORD-1}")
+    COMPREPLY=()
+    for line in $("${COMP_WORDS[0]}" __complete "${before[@]}" "=${COMP_WORDS[COMP_CWORD]}" 2>/dev/null); do
+        COMPREPLY+=("${line%%$'\t'*}")
+    done
+}
+
+complete -o default -F _bb bb
+"#
+
+priv const ZSH: str = r#"#compdef bb
+
+_bb() {
+    local line
+    local -a found
+    for line in "${(@f)$("${words[1]}" __complete "${(@)words[2,CURRENT-1]}" "=${words[CURRENT]}" 2>/dev/null)}"; do
+        [[ -n "$line" ]] && found+=("${${line%%$'\t'*}//:/\\:}:${line#*$'\t'}")
+    done
+    if (( ${#found} )); then
+        _describe 'bb' found
+    else
+        _files
+    fi
+}
+
+if [ "$funcstack[1]" = "_bb" ]; then
+    _bb "$@"
+else
+    compdef _bb bb
+fi
+"#
+
+priv const FISH: str = r#"# fish completion for bb
+
+function __bb_offers
+    set -l before (commandline -opc)
+    $before[1] __complete $before[2..-1] "="(commandline -ct) 2>/dev/null
+end
+
+complete -c bb -f -a '(__bb_offers)'
+complete -c bb -n 'not __bb_offers | string length -q' -F
+"#
+
+priv const POWERSHELL: str = r#"# PowerShell completion for bb
+
+Register-ArgumentCompleter -Native -CommandName 'bb' -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $program = $commandAst.CommandElements[0].ToString()
+    $before = @($commandAst.CommandElements | Select-Object -Skip 1 | Where-Object { $_.Extent.EndOffset -lt $cursorPosition } | ForEach-Object { $_.ToString() })
+    & $program __complete @before "=$wordToComplete" 2>$null | ForEach-Object {
+        $word, $help = $_ -split "`t", 2
+        if (-not $help) { $help = $word }
+        [System.Management.Automation.CompletionResult]::new($word, $word, 'ParameterValue', $help)
+    }
+}
+"#
+
+pub fn script(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if !call.given("shell") && std.sys.Stdio.is_tty(1) { fail bb.misuse("error: the value for `--shell` is required") }
+    let shell = call.text("shell") ?? "bash"
+    bb.platform.print(match shell {
+        "bash" => BASH,
+        "zsh" => ZSH,
+        "fish" => FISH,
+        "powershell" => POWERSHELL,
+        _ => fail bb.misuse("invalid argument ${bb.text.quoted(shell)} for \"-s, --shell\" flag: valid values are {bash|zsh|fish|powershell}"),
+    })?
+}
+
+/// Answers a completion script: the finished words, then `=` and the one being typed. The `=`
+/// is there because some shells drop an empty argument.
+pub fn offer(tree: bb.cli.Tree, words: Vec<str>) -> u8 needs { bb.System } {
+    if words.is_empty() { return 1 }
+    let last = words[words.len() - 1].clone()
+    if !last.starts_with("=") { return 1 }
+    let added: Vec<bb.cli.Offer> = []
+    try {
+        for alias in bb.platform.load_settings()?.aliases {
+            if !alias.name.contains(" ") { added.push(bb.cli.Offer { word: alias.name.clone(), help: "Alias for ${alias.expansion}" }) }
+        }
+        for extension in bb.custom.extensions()? { added.push(bb.cli.Offer { word: extension.name.clone(), help: "Extension" }) }
+        for found in bb.cli.offers(tree, words.slice(0, words.len() - 1), last[1..].clone(), added) {
+            bb.platform.print("${found.word}\t${bb.text.one_line(found.help)}\n")?
+        }
+        0
+    } catch { bb.Stop { .. } => 1 }
+}

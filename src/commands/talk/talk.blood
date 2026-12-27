@@ -2,7 +2,7 @@
 namespace bb.commands.talk
 
 /// Refuses the flag combinations that gh refuses on its `comment` commands.
-pub fn check_comment_flags(call: bb.cli.Call) needs { std.sys.Stdio } fails { bb.Stop } {
+pub fn check_comment_flags(call: bb.cli.Call) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
     let is_editing = call.on("edit-last")
     let is_deleting = call.on("delete-last")
     let ways: u64 = 0

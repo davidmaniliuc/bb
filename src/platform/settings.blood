@@ -1,0 +1,54 @@
+namespace bb.platform
+
+@derive(std.Json, std.Eq)
+pub struct Alias {
+    name: str
+    /// The words it stands for, or a shell command after `!`.
+    expansion: str
+}
+
+/// What `bb config` and `bb alias` change, kept in `config.json`.
+@derive(std.Json)
+pub struct Settings {
+    git_protocol: str = "https"
+    editor: str = ""
+    prompt: str = "enabled"
+    browser: str = ""
+    aliases: Vec<Alias> = []
+}
+
+pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    let path = std.path.join(config_dir()?, "config.json")
+    try {
+        std.json.decode<Settings>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        // gh starts with this alias too.
+        std.sys.IoError { kind: .NotFound, .. } => Settings { aliases: [Alias { name: "co", expansion: "pr checkout" }] },
+        std.sys.IoError { path, kind } => fail bb.io_stop(std.sys.IoError { path, kind }),
+        _ => fail bb.stop("$path isn't valid; fix it or delete it"),
+    }
+}
+
+pub fn save_settings(settings: Settings) needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    save_private("config.json", std.json.encode_pretty<Settings>(settings))?
+}
+
+/// Replaces `name` in bb's folder in one step. Only the owner can read it, from the moment it exists.
+pub fn save_private(name: str, content: str) needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    let folder = config_dir()?
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        let file = std.sys.AtomicFile.create(std.path.join(folder, name), 0o600)?
+        try {
+            file.write_all(content)?
+        } catch {
+            e => {
+                std.sys.AtomicFile.abort(move file)
+                fail e
+            },
+        }
+        std.sys.AtomicFile.commit(move file)?
+    } catch {
+        std.sys.IoError { path, kind } => fail bb.io_stop(std.sys.IoError { path, kind }),
+    }
+}

@@ -71,6 +71,8 @@ pub fn parse_words(tree: Tree, words: Vec<str>) -> Call fails { Refusal } {
                 v
             } else if flag.value.is_empty() {
                 "true"
+            } else if flag.value_when_bare() is .Some(usual) {
+                usual
             } else if i < words.len() {
                 i += 1
                 words[i - 1].clone()
@@ -95,6 +97,9 @@ pub fn parse_words(tree: Tree, words: Vec<str>) -> Call fails { Refusal } {
                 } else if !rest.is_empty() {
                     at = word.len()
                     rest
+                } else if flag.value_when_bare() is .Some(usual) {
+                    at = end
+                    usual
                 } else if i < words.len() {
                     at = end
                     i += 1

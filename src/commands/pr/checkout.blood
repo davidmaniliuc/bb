@@ -40,7 +40,7 @@ pub fn checkout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     update_submodules(call)?
 }
 
-priv fn update_submodules(call: bb.cli.Call) needs { std.sys.Process } fails { bb.Stop } {
+priv fn update_submodules(call: bb.cli.Call) needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
     if !call.on("recurse-submodules") { return }
     bb.platform.git_attached(["submodule", "sync", "--recursive"])?
     bb.platform.git_attached(["submodule", "update", "--init", "--recursive"])?
