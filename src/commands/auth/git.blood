@@ -1,0 +1,43 @@
+namespace bb.commands.auth
+
+pub fn setup_git(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+    check_host(call)?
+    if call.on("force") && !call.given("hostname") { fail bb.misuse("`--force` must be used in conjunction with `--hostname`") }
+    if bb.account.load_accounts()?.accounts.is_empty() && !call.on("force") {
+        fail bb.stop("You are not logged into any Bitbucket accounts. Run bb auth login to authenticate.")
+    }
+    configure_git()?
+}
+
+/// Makes bb the only credential helper git asks about Bitbucket.
+priv fn configure_git() needs { std.sys.Process } fails { bb.Stop } {
+    let key = "credential.https://${bb.HOST}.helper"
+    let program = std.sys.Process.self_path() catch { e => fail bb.io_stop(e) }
+    // An empty helper first makes git forget the ones configured for every host.
+    let _ = bb.platform.git(["config", "--global", "--replace-all", key.clone(), ""])?
+    let _ = bb.platform.git(["config", "--global", "--add", key, "!'${program.replace("'", "'\\''")}' auth git-credential"])?
+}
+
+/// Answers git's credential questions about Bitbucket: https://git-scm.com/docs/gitcredentials
+pub fn git_credential(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    match call.args[0] {
+        "store" | "erase" => return,
+        "get" => {},
+        other => fail bb.stop("bb auth git-credential: ${bb.text.quoted(other)} operation not supported"),
+    }
+    let protocol = ""
+    let host = ""
+    for line in std.text.from_utf8_lossy(bb.platform.read_stdin()?.view_of()).lines() {
+        let (key, value) = bb.text.cut(line, "=")
+        match key {
+            "protocol" => protocol = value ?? "",
+            "host" => host = value ?? "",
+            _ => {},
+        }
+    }
+    if protocol != "https" || host != bb.HOST { fail bb.silent(1) }
+    let who = bb.account.credential()?
+    let user = bb.account.Account { name: "", access_token: who.email.is_empty() }.git_user()
+    bb.platform.print("protocol=https\nhost=${bb.HOST}\nusername=$user\npassword=${who.token}\n")?
+}

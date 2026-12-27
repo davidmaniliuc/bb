@@ -5,6 +5,7 @@
 | Question | Decision |
 |---|---|
 | Target | Bitbucket Cloud only |
+| Systems | macOS, Linux and Windows, equally |
 | Language | Blood (0.0.25) |
 | `issue` commands | Backed by Jira. Atlassian removed Bitbucket's own issue tracker and its API on 20 August 2026 |
 | Commands with no equivalent | Explain and exit non-zero |
@@ -19,11 +20,11 @@ Go, forked from gh, is the fallback. The command mapping and API notes below app
 
 ## Tested
 
-- **`bjq` as a library** works in-process, as a plain dependency (`package.blood`, `print_jq` in `src/output.blood`).
+- **`bjq` as a library** works in-process, as a plain dependency (`package.blood`, `print_jq` in `src/output/json.blood`).
   `blood check` refuses bjq's own `main`, so check `src` only. No copy of bjq is needed.
 - **Token storage** is the macOS keychain. `security -i` reads its command from stdin, so the token never becomes an argument.
   Elsewhere the token goes in `hosts.json`, readable only by its owner. The Linux secret service isn't supported yet.
-- **`curl`** reads its whole configuration from stdin, credential included (`curl_config` in `src/http.blood`).
+- **`curl`** reads its whole configuration from stdin, credential included (`curl_config` in `src/api/http.blood`).
 - **The command tree** has its own parser. `cli.Spec` has other help pages and error messages than gh, and matching them was the point.
 
 ## Useful in Blood's standard library

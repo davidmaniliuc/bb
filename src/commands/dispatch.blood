@@ -1,0 +1,15 @@
+namespace bb.commands
+
+pub fn dispatch(command: bb.cli.Command, call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+    match command.path {
+        "api" => bb.commands.api.request(call)?,
+        "auth git-credential" => bb.commands.auth.git_credential(call)?,
+        "auth login" => bb.commands.auth.login(call)?,
+        "auth logout" => bb.commands.auth.logout(call)?,
+        "auth setup-git" => bb.commands.auth.setup_git(call)?,
+        "auth status" => bb.commands.auth.status(command, call)?,
+        "auth switch" => bb.commands.auth.switch_account(call)?,
+        "auth token" => bb.commands.auth.token(call)?,
+        _ => fail bb.stop("${command.spelled()} has no handler"),
+    }
+}

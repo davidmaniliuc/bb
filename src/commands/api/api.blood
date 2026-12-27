@@ -1,0 +1,121 @@
+namespace bb.commands.api
+
+/// Fills `{workspace}`, `{repo}` and `{branch}` from the current repository, looked up only
+/// when one of them is there.
+priv fn fill_placeholders(text: str) -> str needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
+    let out = text.clone()
+    if out.contains("{owner}") || out.contains("{workspace}") || out.contains("{repo}") {
+        let repo = bb.repo.base_repo(bb.cli.Call { command: 0 })?
+        out = out.replace("{owner}", repo.workspace).replace("{workspace}", repo.workspace).replace("{repo}", repo.slug)
+    }
+    if out.contains("{branch}") {
+        if std.sys.Env.var_non_empty("BB_REPO").is_some() { fail bb.stop("unable to determine an appropriate value for the 'branch' placeholder") }
+        out = out.replace("{branch}", bb.repo.current_branch()?)
+    }
+    out
+}
+
+/// `url` with `node`'s members added as query parameters. A list repeats its name, which is how
+/// Bitbucket takes several values (`state=OPEN&state=MERGED`).
+priv fn add_query(url: str, node: Node) -> str {
+    let .Map { keys, values } = node else { return url.clone() }
+    let pairs: Vec<str> = []
+    for i in 0..keys.len() {
+        match values[i] {
+            .List(items) => {
+                for item in items { pairs.push("${bb.api.escaped(keys[i])}=${bb.api.escaped(query_text(item))}") }
+            },
+            other => pairs.push("${bb.api.escaped(keys[i])}=${bb.api.escaped(query_text(other))}"),
+        }
+    }
+    if pairs.is_empty() { return url.clone() }
+    let mark = if url.contains("?") { "&" } else { "?" }
+    "$url$mark${std.text.join(pairs, "&")}"
+}
+
+priv fn query_text(node: Node) -> str {
+    match node {
+        .Leaf(value) => bb.json.text_of(value),
+        other => std.json.encode<std.json.Value>(json_of(other)),
+    }
+}
+
+pub fn request(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    if (call.text("hostname") ?? bb.HOST).lower() != bb.HOST { fail bb.stop("bb works with ${bb.HOST} only") }
+    let paginate = call.on("paginate")
+    let method = (call.text("method") ?? "GET").upper()
+    if paginate && method != "GET" { fail bb.misuse("the `--paginate` option is not supported for non-GET requests") }
+    if paginate && call.given("input") { fail bb.misuse("the `--paginate` option is not supported with `--input`") }
+    if call.on("slurp") {
+        if call.given("jq") { fail bb.misuse("the `--slurp` option is not supported with `--jq` or `--template`") }
+        if !paginate { fail bb.misuse("`--paginate` required when passing `--slurp`") }
+    }
+    if call.on("silent") && call.given("jq") {
+        fail bb.misuse("only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used")
+    }
+    let fields = read_fields(call)?
+    if !call.given("method") && (fields.is_some() || call.given("input")) { method = "POST" }
+    let request = bb.api.Request { method, url: bb.api.url(fill_placeholders(call.args[0])?)?, headers: call.all("header") }
+    if call.text("input") is .Some(path) {
+        if path != "-" && !(std.sys.Fs.exists(path) ?? false) { fail bb.stop("open $path: no such file or directory") }
+        request.body = if path == "-" { .Text(bb.platform.read_stdin()?) } else { .File(path) }
+    }
+    if fields is .Some(node) {
+        if request.method == "GET" || call.given("input") {
+            request.url = add_query(request.url, node)
+        } else {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(std.json.encode<std.json.Value>(json_of(node)))
+            request.body = .Text(bytes)
+        }
+    }
+    if !(request.body is .None) && !request.headers.any({ h => h.lower().starts_with("content-type:") }) {
+        request.headers.push("Content-Type: application/json")
+    }
+    let who = bb.account.credential()?
+    let first = true
+    if call.on("slurp") { bb.platform.print("[")? }
+    while true {
+        let response = bb.api.send(request, who)?
+        if call.on("slurp") && !first { bb.platform.print(",")? }
+        show_response(response, call)?
+        let next = if paginate && response.is_json() { next_page(response) } else { "" }
+        if next.is_empty() { break }
+        // `api_url` refuses a link that leaves the API, so the token can't follow it.
+        request.url = bb.api.url(next)?
+        first = false
+        // Pages are JSON objects: a line break keeps them apart.
+        if !call.on("slurp") && !call.given("jq") && !call.on("silent") { bb.platform.print("\n")? }
+    }
+    if call.on("slurp") { bb.platform.print("]")? }
+}
+
+priv fn next_page(response: bb.api.Response) -> str {
+    bb.json.text_at(response.json(), "next")
+}
+
+priv fn show_response(response: bb.api.Response, call: bb.cli.Call) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+    if call.on("include") {
+        let lines: Vec<str> = [response.status_line.clone()]
+        let headers: Vec<str> = ["${h.name}: ${h.value}" for h in response.headers]
+        headers.sort()
+        for line in headers { lines.push(line.clone()) }
+        bb.platform.print("${std.text.join(lines, "\r\n")}\r\n\r\n")?
+    }
+    let ok = response.status < 300
+    let text = if response.is_json() { std.text.from_utf8_lossy(response.body.view_of()) } else { "" }
+    if response.body.is_empty() || call.on("silent") {
+        // Nothing to print.
+    } else if call.text("jq") is .Some(filter) && ok {
+        bb.output.print_jq(text, filter)?
+    } else if !text.is_empty() && bb.platform.color_on(1) {
+        bb.output.print_jq(text, ".")?
+    } else {
+        bb.platform.print_bytes(response.body.view_of())?
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("bb: ${bb.api.error_text(response)}")
+        fail bb.silent(1)
+    }
+}

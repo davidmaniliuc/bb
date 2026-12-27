@@ -10,8 +10,23 @@ Read `docs/PLAN.md` before starting work. It holds the decisions, the tested fin
 
 ## Layout
 
-- `src/command_table.blood` is generated from gh's help by `tools/gen_commands.py`. Never edit it.
-- `src/support.blood` says what each command can do. A command is finished once it has a row in `ready_flags` and an arm in `dispatch` (`src/main.blood`).
+One folder per module, and the namespace follows the folder: `src/api/` is `bb.api`, `src/commands/pr/` is `bb.commands.pr`.
+A module uses only those below it in this list.
+
+| Module | Holds |
+|---|---|
+| `src/main.blood`, `src/commands/dispatch.blood` | Entry point, and the match from a command to its handler |
+| `src/commands/<group>/` | One folder per command group, split into files by command |
+| `src/output/` | Tables, `--json`, `--jq` |
+| `src/repo/` | Which repository a command works on |
+| `src/api/` | HTTP through `curl`, and calls to Bitbucket |
+| `src/account/`, `src/secrets/` | Accounts file and credentials; the system's own store for tokens |
+| `src/platform/` | Processes, git, terminal, paths. Anything that differs between systems goes here or in `src/secrets/` |
+| `src/cli/` | Command tree, parser, help, support table |
+| `src/json/`, `src/text/`, `src/stop.blood`, `src/bb.blood` | Helpers everything may use |
+
+- `src/cli/command_table.blood` is generated from gh's help by `tools/gen_commands.py`. Never edit it.
+- `src/cli/support.blood` says what each command can do. A command is finished once it has a row in `ready_flags` and an arm in `dispatch`.
   A flag outside that row is refused with a reason, never ignored.
 - `tests/e2e.py` runs the built `bb` against a stand-in for Bitbucket that refuses any path missing from the API's spec.
 
@@ -19,6 +34,7 @@ Read `docs/PLAN.md` before starting work. It holds the decisions, the tested fin
 
 - The reference is `gh` 2.108.0. Compare with `gh <command> --help`, `gh help reference` and the source at tag `v2.108.0` of `cli/cli`.
 - Cloud only (`https://api.bitbucket.org/2.0`). Data Center is out of scope.
+- macOS, Linux and Windows are equal targets. Nothing may need a POSIX shell, and CI must pass on Windows.
 - Send HTTPS requests through the system `curl`. Blood's TLS is unaudited, so don't use it for credentials.
 - Never put a token in process arguments, logs or error messages. Pass it to `curl` over stdin.
 - A `gh` command with no Bitbucket equivalent still exists: it says why on stderr, names the nearest alternative and exits non-zero.

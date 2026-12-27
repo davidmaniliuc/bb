@@ -1,4 +1,4 @@
-namespace bb
+namespace bb.cli
 
 /// Text for `bb help <topic>`.
 pub fn help_topic(name: str) -> Option<str> {

@@ -1,6 +1,4 @@
-namespace bb
-
-const HOST: str = "bitbucket.org"
+namespace bb.account
 
 /// One logged-in account, named by its Atlassian email. A repository, project or workspace
 /// access token has no owner, so `access_token` is set and the name is only a label.
@@ -47,34 +45,27 @@ pub fn Accounts.forget(mut a: Accounts, name: str) {
     a.accounts = kept
 }
 
-pub fn config_dir() -> str needs { std.sys.Env } fails { Stop } {
-    if std.sys.Env.var_non_empty("BB_CONFIG_DIR") is .Some(dir) { return dir }
-    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return std.path.join(dir, "bb") }
-    let home = std.sys.Env.var_non_empty("HOME") ?? fail stop("HOME isn't set, so bb can't find its configuration; set BB_CONFIG_DIR")
-    std.path.join(home, ".config/bb")
+pub fn accounts_path() -> str needs { std.sys.Env } fails { bb.Stop } {
+    std.path.join(bb.platform.config_dir()?, "hosts.json")
 }
 
-pub fn accounts_path() -> str needs { std.sys.Env } fails { Stop } {
-    std.path.join(config_dir()?, "hosts.json")
-}
-
-pub fn load_accounts() -> Accounts needs { std.sys.Env, std.sys.Fs } fails { Stop } {
+pub fn load_accounts() -> Accounts needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
     let path = accounts_path()?
     try {
         std.json.decode<Accounts>(std.sys.Fs.read_text(path)?)?
     } catch {
         std.sys.IoError { kind: .NotFound, .. } => Accounts {},
-        std.sys.IoError { path, kind } => fail io_stop(std.sys.IoError { path, kind }),
+        std.sys.IoError { path, kind } => fail bb.io_stop(std.sys.IoError { path, kind }),
         // The file can hold a token, so the message names only the file.
-        _ => fail stop("$path isn't valid; fix it, or delete it and run `bb auth login`"),
+        _ => fail bb.stop("$path isn't valid; fix it, or delete it and run `bb auth login`"),
     }
 }
 
 /// Replaces the accounts file in one step. Only the owner can read it, from the moment it exists.
-pub fn save_accounts(accounts: Accounts) needs { std.sys.Env, std.sys.Fs } fails { Stop } {
+pub fn save_accounts(accounts: Accounts) needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
     let path = accounts_path()?
     try {
-        std.sys.Fs.make_dir_all(config_dir()?)?
+        std.sys.Fs.make_dir_all(bb.platform.config_dir()?)?
         let file = std.sys.AtomicFile.create(path, 0o600)?
         try {
             file.write_all(std.json.encode_pretty<Accounts>(accounts))?
@@ -86,7 +77,7 @@ pub fn save_accounts(accounts: Accounts) needs { std.sys.Env, std.sys.Fs } fails
         }
         std.sys.AtomicFile.commit(move file)?
     } catch {
-        std.sys.IoError { path, kind } => fail io_stop(std.sys.IoError { path, kind }),
+        std.sys.IoError { path, kind } => fail bb.io_stop(std.sys.IoError { path, kind }),
         s => fail s,
     }
 }

@@ -1,0 +1,10 @@
+namespace bb.platform
+
+/// The text of the file at `path`, or of standard input for `-`.
+pub fn read_text_file(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
+    if path == "-" { return std.text.from_utf8_lossy(read_stdin()?.view_of()) }
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path: at, kind } => fail bb.io_stop(std.sys.IoError { path: at, kind }),
+        std.Malformed { .. } => fail bb.stop("$path isn't UTF-8 text"),
+    }
+}

@@ -1,0 +1,63 @@
+namespace bb.commands.auth
+
+/// What the API says about a credential.
+priv struct Identity {
+    user: str
+    scopes: str
+}
+
+/// Asks the API who `who` is. A token without the scope to read its user is still a good one.
+priv fn identify(who: bb.account.Credential) -> Identity needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
+    let response = bb.api.send(bb.api.Request { url: bb.api.url("user")? }, who)?
+    let scopes = response.header("x-oauth-scopes") ?? ""
+    if response.status == 403 { return Identity { user: "", scopes } }
+    if response.status >= 300 { fail bb.stop(bb.api.error_text(response)) }
+    Identity { user: bb.json.text_at(response.json(), "username"), scopes }
+}
+
+pub fn login(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+    check_host(call)?
+    let protocol = call.text("git-protocol") ?? "https"
+    if !(protocol is "https" | "ssh") {
+        fail bb.misuse("invalid argument ${bb.text.quoted(protocol)} for \"-p, --git-protocol\" flag: valid values are {ssh|https}")
+    }
+    let prompting = !call.on("with-token")
+    if prompting && !bb.platform.can_prompt() { fail bb.misuse("--with-token required when not running interactively") }
+    check_no_env_token("have bb store credentials instead")?
+    let email = call.text("email") ?? ""
+    let token = ""
+    if prompting {
+        std.sys.Stdio.eprintln("Create an API token at ${bb.cli.TOKEN_PAGE}\nIt needs the scopes listed by `bb auth login --help`.")
+        if email.is_empty() { email = bb.platform.ask("Atlassian account email:", "")? }
+        if email.is_empty() { fail bb.stop("an API token needs its account's email") }
+        token = bb.platform.ask_secret("Paste your API token:")?
+        if !call.given("git-protocol") {
+            protocol = bb.platform.ask("Preferred protocol for Git operations, https or ssh?", "https")?
+            if !(protocol is "https" | "ssh") { fail bb.stop("the protocol is https or ssh, not ${bb.text.quoted(protocol)}") }
+        }
+    } else {
+        token = std.text.from_utf8_lossy(bb.platform.read_stdin()?.view_of()).trim()
+    }
+    if token.is_empty() { fail bb.stop("no token was given") }
+    let who = bb.account.Credential { token: token.clone(), email: email.clone(), source: "" }
+    let identity = identify(who) catch { bb.Stop { message, code, .. } => fail bb.Stop { code, message: "error validating token: $message" } }
+    let account = bb.account.Account { name: email.clone(), git_protocol: protocol.clone() }
+    if email.is_empty() {
+        account.access_token = true
+        account.name = if identity.user.is_empty() { account.git_user() } else { identity.user }
+    }
+    if call.on("insecure-storage") || !bb.secrets.has_keychain() {
+        account.token = token
+    } else {
+        bb.secrets.keychain_store(account.name, token)?
+    }
+    let stored = bb.account.load_accounts()?
+    stored.activate(account)
+    bb.account.save_accounts(stored)?
+    if !prompting { return }
+    if protocol == "https" && bb.platform.ask("Authenticate Git with your Bitbucket credentials? Y/n", "Y")?.lower().starts_with("y") {
+        configure_git()?
+        bb.platform.done("Configured git to use bb's credentials")
+    }
+    bb.platform.done("Logged in as ${bb.platform.styled(account.name, "1", 2)}")
+}

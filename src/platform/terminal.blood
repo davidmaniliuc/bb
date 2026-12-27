@@ -1,12 +1,12 @@
-namespace bb
+namespace bb.platform
 
 /// Writes to stdout. A reader that stopped early (`bb ... | head`) isn't an error.
-pub fn print(text: str) needs { std.sys.Stdio } fails { Stop } {
+pub fn print(text: str) needs { std.sys.Stdio } fails { bb.Stop } {
     print_bytes(text)?
 }
 
-pub fn print_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { Stop } {
-    let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes) catch { e => fail io_stop(e) }
+pub fn print_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { bb.Stop } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes) catch { e => fail bb.io_stop(e) }
 }
 
 /// Whether to color what goes to descriptor `fd`: a terminal without NO_COLOR, or CLICOLOR_FORCE.
@@ -44,30 +44,30 @@ pub fn can_prompt() -> bool needs { std.sys.Stdio } {
 }
 
 /// All of standard input.
-pub fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { Stop } {
+pub fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { bb.Stop } {
     let out = std.bytes.Bytes.new()
-    while (std.sys.Stdio.read_in(mut out) catch { e => fail io_stop(e) }) > 0 {}
+    while (std.sys.Stdio.read_in(mut out) catch { e => fail bb.io_stop(e) }) > 0 {}
     out
 }
 
 /// Asks for a line of text. Ctrl-D cancels.
-pub fn ask(question: str, fallback: str) -> str needs { std.sys.Env, std.sys.Stdio } fails { Stop } {
+pub fn ask(question: str, fallback: str) -> str needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
     let hint = if fallback.is_empty() { "" } else { " ($fallback)" }
-    std.sys.Stdio.write_err_bytes("${styled("?", "32", 2)} $question$hint ") catch { e => fail io_stop(e) }
+    std.sys.Stdio.write_err_bytes("${styled("?", "32", 2)} $question$hint ") catch { e => fail bb.io_stop(e) }
     let line = std.bytes.Bytes.new()
     while !line.view_of().ends_with(b"\n") {
-        if (std.sys.Stdio.read_in(mut line) catch { e => fail io_stop(e) }) == 0 { fail silent(EXIT_CANCEL) }
+        if (std.sys.Stdio.read_in(mut line) catch { e => fail bb.io_stop(e) }) == 0 { fail bb.silent(bb.EXIT_CANCEL) }
     }
     let answer = std.text.from_utf8_lossy(line.view_of()).trim()
     if answer.is_empty() { fallback.clone() } else { answer }
 }
 
 /// Asks for a secret without showing it. Ctrl-C and Ctrl-D cancel.
-pub fn ask_secret(question: str) -> str needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } fails { Stop } {
+pub fn ask_secret(question: str) -> str needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } fails { bb.Stop } {
     let typed = std.sys.Tty.prompt_no_echo("${styled("?", "32", 2)} $question ", 16384) catch {
-        std.sys.IoError { kind: .UnexpectedEof, .. } => fail silent(EXIT_CANCEL),
-        std.sys.IoError { kind: .Other(code), .. } if code == std.os.EINTR => fail silent(EXIT_CANCEL),
-        e => fail io_stop(e),
+        std.sys.IoError { kind: .UnexpectedEof, .. } => fail bb.silent(bb.EXIT_CANCEL),
+        std.sys.IoError { kind: .Other(code), .. } if code == std.os.EINTR => fail bb.silent(bb.EXIT_CANCEL),
+        e => fail bb.io_stop(e),
     }
     std.text.from_utf8_lossy(typed.view_of()).trim()
 }

@@ -1,4 +1,4 @@
-namespace bb
+namespace bb.cli
 
 /// What bb can do with a command of the tree.
 pub enum Support {
@@ -59,7 +59,7 @@ priv fn missing_flag(path: str, flag: str) -> Option<str> {
 const TOKEN_PAGE: str = "https://id.atlassian.com/manage-profile/security/api-tokens"
 
 pub fn support_of(command: Command) -> Support {
-    if ready_flags(command.path) is .Some(flags) { return Support.Ready { flags: comma_list(flags) } }
+    if ready_flags(command.path) is .Some(flags) { return Support.Ready { flags: bb.text.comma_list(flags) } }
     let words = command.path.split(" ")
     while !words.is_empty() {
         if missing(std.text.join(words, " ")) is .Some(found) {
@@ -80,11 +80,11 @@ pub fn unavailable(command: Command) -> Option<str> {
 }
 
 /// Refuses the first flag of `call` that `command` can't honour, so none is ignored in silence.
-pub fn check_flags(command: Command, call: Call) fails { Stop } {
+pub fn check_flags(command: Command, call: Call) fails { bb.Stop } {
     let .Ready(flags) = support_of(command) else { return }
     for given in call.flags {
         if !flags.contains(given.name) && given.name != "repo" && given.name != "help" {
-            fail stop("`--${given.name}` isn't available: ${flag_gap(command, given.name)}")
+            fail bb.stop("`--${given.name}` isn't available: ${flag_gap(command, given.name)}")
         }
     }
 }

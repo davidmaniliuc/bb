@@ -1,0 +1,123 @@
+namespace bb.api
+
+pub enum Body {
+    None
+    Text { bytes: std.bytes.Bytes }
+    File { path: str }
+}
+
+pub struct Request {
+    method: str = "GET"
+    url: str
+    headers: Vec<str> = []
+    body: Body = Body.None
+}
+
+pub struct Header {
+    name: str
+    value: str
+}
+
+pub struct Response {
+    status: u64
+    status_line: str
+    headers: Vec<Header>
+    body: std.bytes.Bytes
+}
+
+pub fn Response.header(r: Response, name: str) -> Option<str> {
+    for header in r.headers {
+        if header.name.lower() == name { return .Some(header.value.clone()) }
+    }
+    .None
+}
+
+pub fn Response.is_json(r: Response) -> bool {
+    let kind = r.header("content-type") ?? ""
+    kind.contains("/json") || kind.contains("+json")
+}
+
+/// The body as JSON, or `Null` when it is empty or something else.
+pub fn Response.json(r: Response) -> std.json.Value {
+    try { std.json.decode<std.json.Value>(r.body.to_str()?)? } catch {
+        std.json.Bad { .. } => .Null,
+        std.Malformed { .. } => .Null,
+    }
+}
+
+/// Sends `request` with curl. The credential goes in curl's configuration, on stdin.
+pub fn send(request: Request, who: bb.account.Credential) -> Response needs { std.sys.Process } fails { bb.Stop } {
+    let ran = bb.platform.run("curl", ["-q", "--config", "-"], curl_config(request, who)?)?
+    if ran.code == 6 || ran.code == 7 {
+        fail bb.stop("error connecting to ${request.url.split("/")[2]}\ncheck your internet connection or https://bitbucket.status.atlassian.com")
+    }
+    if ran.code != 0 { fail bb.stop("the request to ${request.url} failed: ${ran.err.trim()}") }
+    read_response(ran.out)?
+}
+
+/// Everything curl needs, in its configuration format.
+priv fn curl_config(request: Request, who: bb.account.Credential) -> std.bytes.Bytes fails { bb.Stop } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("silent\nshow-error\ninclude\nlocation\nsuppress-connect-headers\nconnect-timeout = 30\nmax-redirs = 5\n")
+    // Redirects from the API lead to https only, even when a test server is plain http.
+    out.push_str(if request.url.starts_with("https://") { "proto = \"=https\"\n" } else { "proto = \"=http\"\n" })
+    // The answer ends with a line of its own: the size of the headers.
+    out.push_str("write-out = \"\\n%{size_header}\"\n")
+    option(mut out, "url", request.url)?
+    option(mut out, "user-agent", "bb/${bb.VERSION}")?
+    if request.method == "HEAD" { out.push_str("head\n") } else { option(mut out, "request", request.method)? }
+    if who.email.is_empty() {
+        option(mut out, "header", "Authorization: Bearer ${who.token}")?
+    } else {
+        option(mut out, "user", "${who.email}:${who.token}")?
+    }
+    for header in request.headers { option(mut out, "header", header)? }
+    match request.body {
+        .None => {},
+        .Text(bytes) => option(mut out, "data-raw", bytes.view_of())?,
+        .File(path) => option(mut out, "data-binary", "@$path")?,
+    }
+    out
+}
+
+/// One `name = "value"` line, with the value escaped the way curl reads it.
+priv fn option(mut out: std.bytes.Bytes, name: str, value: [u8]) fails { bb.Stop } {
+    out.push_str(name)
+    out.push_str(" = \"")
+    for byte in value {
+        match byte {
+            '\0' => fail bb.stop("a request can't contain a NUL byte; save the body to a file and pass its name"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push_byte(byte),
+        }
+    }
+    out.push_str("\"\n")
+}
+
+/// Splits curl's output into headers and body. After redirects there are several blocks of
+/// headers, and the last one belongs to the body.
+priv fn read_response(out: std.bytes.Bytes) -> Response fails { bb.Stop } {
+    let all = out.view_of()
+    let end = all.len()
+    while end > 0 && all[end - 1] != '\n' { end -= 1 }
+    let size = std.num.parse_u64(std.text.from_utf8_lossy(all[end..])) ?? fail bb.stop("curl gave an answer bb can't read")
+    if end == 0 || size >= end { fail bb.stop("curl gave an answer bb can't read") }
+    let response = Response { status: 0, status_line: "", headers: [], body: std.bytes.Bytes.new() }
+    for raw in std.text.from_utf8_lossy(all[..size]).split("\n") {
+        let line = raw.trim()
+        if line.starts_with("HTTP/") {
+            response.headers.clear()
+            response.status_line = line.clone()
+            response.status = std.num.parse_u64((line.split(" ").get_cloned(1)) ?? "") ?? 0
+        } else {
+            let (name, value) = bb.text.cut(line, ":")
+            if value is .Some(text) { response.headers.push(Header { name, value: text.trim() }) }
+        }
+    }
+    response.body.push_bytes(all[size..end - 1])
+    response
+}

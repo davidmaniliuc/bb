@@ -1,0 +1,60 @@
+namespace bb.output
+
+pub struct Table {
+    headers: Vec<str>
+    rows: Vec<Vec<str>> = []
+}
+
+/// The rows for people (headers, aligned columns, cut to `width`) or, without a width, for
+/// programs: tabs between cells, no headers, nothing cut.
+pub fn Table.render(t: Table, width: Option<u64>) -> str {
+    let out = ""
+    let .Some(available) = width else {
+        for row in t.rows {
+            out.push(std.text.join([cell.replace("\n", " ") for cell in row], "\t"))
+            out.push("\n")
+        }
+        return out
+    }
+    let widths: Vec<u64> = [h.str_width() for h in t.headers]
+    for row in t.rows {
+        for i in 0..row.len() { widths[i] = std.num.max(widths[i], row[i].str_width()) }
+    }
+    shrink(mut widths, available)
+    let lines: Vec<Vec<str>> = [[h.upper() for h in t.headers]]
+    for row in t.rows { lines.push(row.clone()) }
+    for line in lines {
+        let shown = ""
+        for i in 0..line.len() {
+            let cell = bb.text.shorten(line[i].replace("\n", " "), widths[i])
+            let gap = widths[i] - cell.str_width()
+            shown.push(cell)
+            if i + 1 < line.len() {
+                for _ in 0..gap + 2 { shown.push(" ") }
+            }
+        }
+        out.push(shown.trim())
+        out.push("\n")
+    }
+    out
+}
+
+/// Takes cells from the widest column until the row fits.
+priv fn shrink(mut widths: Vec<u64>, available: u64) {
+    let total: u64 = 0
+    for w in widths { total += w + 2 }
+    while total > available + 2 {
+        let widest: u64 = 0
+        for i in 0..widths.len() {
+            if widths[i] > widths[widest] { widest = i }
+        }
+        if widths[widest] <= 8 { return }
+        widths[widest] = widths[widest] - 1
+        total -= 1
+    }
+}
+
+/// Prints `table` for whoever reads stdout: a person at a terminal, or a program.
+pub fn print_table(table: Table) needs { std.sys.Stdio, std.sys.Tty } fails { bb.Stop } {
+    bb.platform.print(table.render(if std.sys.Stdio.is_tty(1) { .Some(bb.platform.terminal_width()) } else { .None }))?
+}

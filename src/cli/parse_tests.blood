@@ -1,4 +1,4 @@
-namespace bb
+namespace bb.cli
 
 priv fn parsed(line: str) -> Call fails { Refusal } {
     parse_words(command_tree(), line.split(" "))?

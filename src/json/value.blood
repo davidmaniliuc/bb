@@ -1,4 +1,4 @@
-namespace bb
+namespace bb.json
 
 /// The value at a dotted path such as `author.nickname`; `Null` where the path leads nowhere.
 pub fn value_at(value: std.json.Value, path: str) -> std.json.Value {
@@ -33,7 +33,9 @@ pub fn list_at(value: std.json.Value, path: str) -> Vec<std.json.Value> {
 }
 
 pub fn string(text: str) -> std.json.Value { .Str(text.clone()) }
+
 pub fn boolean(on: bool) -> std.json.Value { .Bool(on) }
+
 pub fn number(n: u64) -> std.json.Value { .Number(std.json.Number { text: "$n" }) }
 
 /// A JSON object with these members, in this order.

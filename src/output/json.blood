@@ -1,0 +1,45 @@
+namespace bb.output
+
+/// Filters `json` with the jq program `filter`, as gh does: text without quotes, one compact
+/// result per line, indented and colored on a terminal.
+pub fn print_jq(json: str, filter: str) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+    let args: Vec<str> = ["-r"]
+    if !std.sys.Stdio.is_tty(1) { args.push("-c") }
+    args.push(if bb.platform.color_on(1) { "-C" } else { "-M" })
+    args.push("--")
+    args.push(filter.clone())
+    args.push("in.json")
+    let code = provide { std.sys.MemFs } {
+        std.sys.write_text("in.json", json) catch { e => fail bb.io_stop(e) }
+        bjq.exec_words_sandboxed(args, 1048576)
+    }
+    if code != 0 { fail bb.silent(1) }
+}
+
+/// The exporter flags of a command: which JSON fields were asked for, if any.
+pub fn json_wanted(command: bb.cli.Command, call: bb.cli.Call) -> Option<Vec<str>> fails { bb.Stop } {
+    if !call.given("json") {
+        if call.given("jq") { fail bb.stop("cannot use `--jq` without specifying `--json`") }
+        return .None
+    }
+    if call.given("web") { fail bb.stop("cannot use `--web` with `--json`") }
+    let fields = call.list("json")
+    for field in fields {
+        if !command.json_fields.contains(field) {
+            fail bb.stop("Unknown JSON field: ${bb.text.quoted(field)}\nAvailable fields:\n  ${std.text.join(command.json_fields, "\n  ")}")
+        }
+    }
+    .Some(fields)
+}
+
+/// Prints `value` as `--json` output, through `--jq` when it was given.
+pub fn print_json(value: std.json.Value, call: bb.cli.Call) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+    let text = std.json.encode<std.json.Value>(value)
+    if call.text("jq") is .Some(filter) {
+        print_jq(text, filter)?
+    } else if bb.platform.color_on(1) {
+        print_jq(text, ".")?
+    } else {
+        bb.platform.print("$text\n")?
+    }
+}

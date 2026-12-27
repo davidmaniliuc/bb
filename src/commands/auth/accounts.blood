@@ -1,0 +1,73 @@
+namespace bb.commands.auth
+
+priv fn check_host(call: bb.cli.Call) fails { bb.Stop } {
+    let host = call.text("hostname") ?? bb.HOST
+    if host.lower() != bb.HOST { fail bb.stop("bb works with ${bb.HOST} only, not $host") }
+}
+
+/// BB_TOKEN wins over stored accounts, so changing those while it is set would do nothing.
+priv fn check_no_env_token(purpose: str) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+    if std.sys.Env.var_non_empty("BB_TOKEN") is .None { return }
+    std.sys.Stdio.eprintln("The value of the BB_TOKEN environment variable is being used for authentication.\nTo $purpose, first clear the value from the environment.")
+    fail bb.silent(1)
+}
+
+priv fn masked(token: str) -> str {
+    let out = ""
+    for _ in 0..token.len() { out.push("*") }
+    out
+}
+
+pub fn token(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+    check_host(call)?
+    let who = if call.text("user") is .Some(name) {
+        let stored = bb.account.load_accounts()?
+        let at = stored.position(name) ?? fail bb.stop("no token found for ${bb.HOST} account $name")
+        bb.account.stored_credential(stored.accounts[at])?
+    } else {
+        bb.account.credential() catch { bb.Stop { .. } => fail bb.stop("no token found for ${bb.HOST}") }
+    }
+    bb.platform.print("${who.token}\n")?
+}
+
+/// The one account `--user` names, or the only one there is.
+priv fn choose_account(stored: bb.account.Accounts, call: bb.cli.Call, purpose: str) -> u64 fails { bb.Stop } {
+    check_host(call)?
+    if stored.accounts.is_empty() { fail bb.stop("not logged in to any hosts") }
+    if call.text("user") is .Some(name) {
+        return stored.position(name) ?? fail bb.stop("not logged in to ${bb.HOST} account $name")
+    }
+    if stored.accounts.len() > 1 { fail bb.stop("unable to determine which account to $purpose, please specify `--user`") }
+    0
+}
+
+pub fn logout(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+    let stored = bb.account.load_accounts()?
+    let at = choose_account(stored, call, "log out of")?
+    check_no_env_token("erase credentials stored by bb")?
+    let gone = stored.accounts[at].clone()
+    if gone.token.is_empty() { bb.secrets.keychain_delete(gone.name)? }
+    stored.forget(gone.name)
+    bb.account.save_accounts(stored)?
+    bb.platform.done("Logged out of ${bb.HOST} account ${bb.platform.styled(gone.name, "1", 2)}")
+    bb.platform.warn("The API token was not revoked. Revoke it at ${bb.cli.TOKEN_PAGE}")
+    if at == 0 && !stored.accounts.is_empty() {
+        bb.platform.done("Switched active account for ${bb.HOST} to ${bb.platform.styled(stored.accounts[0].name, "1", 2)}")
+    }
+}
+
+pub fn switch_account(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+    let stored = bb.account.load_accounts()?
+    // With two accounts there is only one to switch to, as in gh.
+    let at = if stored.accounts.len() == 2 && !call.given("user") {
+        check_host(call)?
+        1
+    } else {
+        choose_account(stored, call, "switch to")?
+    }
+    check_no_env_token("have bb manage credentials instead")?
+    let chosen = stored.accounts[at].clone()
+    stored.activate(chosen)
+    bb.account.save_accounts(stored)?
+    bb.platform.done("Switched active account for ${bb.HOST} to ${bb.platform.styled(chosen.name, "1", 2)}")
+}

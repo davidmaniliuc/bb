@@ -1,4 +1,4 @@
-namespace bb
+namespace bb.repo
 
 priv fn name_of(url: str) -> str {
     if repo_of_url(url) is .Some(repo) { repo.full_name() } else { "none" }

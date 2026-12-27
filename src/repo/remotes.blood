@@ -1,0 +1,58 @@
+namespace bb.repo
+
+pub struct Remote {
+    name: str
+    repo: Repo
+    /// Chosen with `bb repo set-default`.
+    is_default: bool = false
+}
+
+/// The Bitbucket remotes in `git remote -v` output, the likeliest first: `upstream`, then
+/// `origin`, then the rest in git's order.
+pub fn read_remotes(listing: str, default_name: str) -> Vec<Remote> {
+    let found: Vec<Remote> = []
+    for line in listing.lines() {
+        let (name, rest) = bb.text.cut(line, "\t")
+        let (url, _direction) = bb.text.cut(rest ?? "", " ")
+        let known = found.any({ r => r.name == name })
+        if !known && repo_of_url(url) is .Some(repo) {
+            found.push(Remote { is_default: name == default_name, name, repo })
+        }
+    }
+    let out: Vec<Remote> = []
+    for wanted in ["upstream", "origin", ""] {
+        for remote in found {
+            let rank = if remote.name == "upstream" || remote.name == "origin" { remote.name } else { "" }
+            if rank == wanted { out.push(remote.clone()) }
+        }
+    }
+    out
+}
+
+pub fn remotes() -> Vec<Remote> needs { std.sys.Process } fails { bb.Stop } {
+    let listing = bb.platform.git(["remote", "-v"])?
+    let chosen = bb.platform.git(["config", "--get-regexp", "^remote\\..*\\.bb-resolved$$"]) catch { _ => "" }
+    // One line: `remote.<name>.bb-resolved base`.
+    let (key, _) = bb.text.cut(chosen, " ")
+    let name = if key.starts_with("remote.") { key["remote.".len()..key.len() - ".bb-resolved".len()].clone() } else { "" }
+    read_remotes(listing, name)
+}
+
+/// The repository a command works on: `--repo`, then BB_REPO, then this directory's remotes.
+pub fn base_repo(call: bb.cli.Call) -> Repo needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
+    if call.text("repo") is .Some(text) { return parse_repo(text)? }
+    if std.sys.Env.var_non_empty("BB_REPO") is .Some(text) { return parse_repo(text)? }
+    let all = remotes()?
+    for remote in all {
+        if remote.is_default { return remote.repo.clone() }
+    }
+    if all.is_empty() {
+        fail bb.stop("none of the git remotes configured for this repository point to ${bb.HOST}. Pass `--repo WORKSPACE/REPO` to choose one.")
+    }
+    all[0].repo.clone()
+}
+
+/// The checked out branch.
+pub fn current_branch() -> str needs { std.sys.Process } fails { bb.Stop } {
+    bb.platform.git(["symbolic-ref", "--quiet", "--short", "HEAD"]) catch { _ => fail bb.stop("could not determine current branch: not on any branch") }
+}

@@ -1,0 +1,125 @@
+namespace bb.commands.api
+
+/// The request body as it grows from `--field` and `--raw-field`.
+priv enum Node {
+    Leaf { value: std.json.Value }
+    List { items: Vec<Node> }
+    Map { keys: Vec<str>, values: Vec<Node> }
+}
+
+priv struct Field {
+    /// `a[b][]` as `a`, `b` and an empty part for the list.
+    path: Vec<str>
+    /// `.None` for `key[]` alone, which is an empty list.
+    text: Option<str>
+}
+
+priv fn read_field(text: str) -> Field fails { bb.Stop } {
+    let (key, value) = bb.text.cut(text, "=")
+    let (first, _) = bb.text.cut(key, "[")
+    if first.is_empty() { fail bb.stop("invalid key: ${bb.text.quoted(text)}") }
+    let path: Vec<str> = [first.clone()]
+    let rest = key[first.len()..].clone()
+    while !rest.is_empty() {
+        let (part, after) = bb.text.cut(rest[1..].clone(), "]")
+        if !rest.starts_with("[") || after is .None { fail bb.stop("invalid key: ${bb.text.quoted(text)}") }
+        path.push(part)
+        rest = after ?? ""
+    }
+    if value is .None && !path[path.len() - 1].is_empty() {
+        fail bb.stop("field ${bb.text.quoted(text)} requires a value separated by an '=' sign")
+    }
+    Field { path, text: value }
+}
+
+/// Puts `value` at `path` under `node`, making the maps and lists on the way.
+priv fn insert(mut node: Node, path: [str], value: Option<std.json.Value>, under: str) fails { bb.Stop } {
+    let key = path[0].clone()
+    let last = path.len == 1
+    if key.is_empty() {
+        let .List(items) = std.mem.replace(mut node, Node.List { items: [] }) else { fail bb.stop("expected array type under ${bb.text.quoted(under)}") }
+        if last {
+            if value is .Some(v) { items.push(.Leaf(v.clone())) }
+        } else {
+            // `a[][x]=1 a[][y]=2` fills one item until a key repeats, then starts the next.
+            let fresh = items.is_empty() || !accepts_key(items[items.len() - 1], path[1..])
+            if fresh { items.push(.Map { keys: [], values: [] }) }
+            let end = items.len() - 1
+            insert(mut items[end], path[1..], value, under)?
+        }
+        node = .List(items)
+        return
+    }
+    let .Map { keys, values } = std.mem.replace(mut node, Node.Map { keys: [], values: [] }) else { fail bb.stop("expected map type under ${bb.text.quoted(under)}") }
+    let at: Option<u64> = .None
+    for i in 0..keys.len() {
+        if keys[i] == key { at = .Some(i) }
+    }
+    if last {
+        if at.is_some() { fail bb.stop("unexpected override existing field under ${bb.text.quoted(key)}") }
+        keys.push(key)
+        values.push(.Leaf(value.clone() ?? .Null))
+    } else {
+        let slot = at ?? keys.len()
+        if at is .None {
+            keys.push(key.clone())
+            values.push(if path[1].is_empty() { .List([]) } else { .Map { keys: [], values: [] } })
+        }
+        insert(mut values[slot], path[1..], value, key)?
+    }
+    node = .Map { keys, values }
+}
+
+/// Whether the map `node` has room for `path`: its first key is new, or holds a list to add to.
+priv fn accepts_key(node: Node, path: [str]) -> bool {
+    let .Map { keys, values } = node else { return false }
+    for i in 0..keys.len() {
+        if keys[i] == path[0] { return values[i] is .List(_) }
+    }
+    true
+}
+
+priv fn json_of(node: Node) -> std.json.Value {
+    match node {
+        .Leaf(value) => value.clone(),
+        .List(items) => bb.json.array([json_of(item) for item in items]),
+        .Map { keys, values } => {
+            let members: Vec<(str, std.json.Value)> = []
+            for i in 0..keys.len() { members.push((keys[i].clone(), json_of(values[i]))) }
+            bb.json.object(members)
+        },
+    }
+}
+
+/// `--field`'s reading of a value: JSON words and integers as themselves, the rest as text.
+priv fn typed_value(text: str) -> std.json.Value {
+    match text {
+        "true" => .Bool(true),
+        "false" => .Bool(false),
+        "null" => .Null,
+        _ => {
+            let digits = if text.starts_with("+") { text[1..].clone() } else { text.clone() }
+            if (try std.num.parse_i64(digits)).ok() is .Some(n) { .Number(std.json.Number { text: "$n" }) } else { bb.json.string(text) }
+        },
+    }
+}
+
+/// The fields of the command line as one JSON object, or `.None` without any.
+priv fn read_fields(call: bb.cli.Call) -> Option<Node> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bb.Stop } {
+    let root = Node.Map { keys: [], values: [] }
+    let any = false
+    for name in ["raw-field", "field"] {
+        for text in call.all(name) {
+            let field = read_field(text)?
+            let value: Option<std.json.Value> = match field.text {
+                .None => .None,
+                .Some(raw) if name == "raw-field" => .Some(bb.json.string(raw)),
+                .Some(raw) if raw.starts_with("@") => .Some(bb.json.string(bb.platform.read_text_file(raw[1..].clone())?)),
+                .Some(raw) => .Some(typed_value(fill_placeholders(raw)?)),
+            }
+            insert(mut root, field.path, value, "")?
+            any = true
+        }
+    }
+    if any { .Some(root) } else { .None }
+}

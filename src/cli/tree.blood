@@ -1,4 +1,4 @@
-namespace bb
+namespace bb.cli
 
 /// One flag. `value` names what it takes (`string`, `int`, `fields`) and is empty for an on/off flag.
 pub struct Flag {
@@ -47,7 +47,7 @@ priv fn read_table(mut tree: Tree, table: str) {
                 if at == tree.commands.len() {
                     tree.commands.push(Command {
                         path: cells[1].clone(),
-                        aliases: comma_list(cells[2]),
+                        aliases: bb.text.comma_list(cells[2]),
                         group: cells[3].clone(),
                         usage: cells[4].clone(),
                         summary: cells[5].clone(),
@@ -61,20 +61,10 @@ priv fn read_table(mut tree: Tree, table: str) {
                 help: cells[4].clone(),
             }),
             _ => {
-                tree.commands[at].json_fields = comma_list(cells[1])
+                tree.commands[at].json_fields = bb.text.comma_list(cells[1])
             },
         }
     }
-}
-
-/// `a, b,c` as its parts, trimmed, without empty ones.
-pub fn comma_list(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for part in text.split(",") {
-        let word = part.trim()
-        if !word.is_empty() { out.push(word) }
-    }
-    out
 }
 
 pub fn Tree.find(t: Tree, path: str) -> Option<u64> {

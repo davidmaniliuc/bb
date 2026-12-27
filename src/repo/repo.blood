@@ -1,0 +1,52 @@
+namespace bb.repo
+
+/// A repository on Bitbucket Cloud: `workspace/slug`.
+@derive(std.Eq, std.Show)
+pub struct Repo {
+    workspace: str
+    slug: str
+}
+
+pub fn Repo.full_name(r: Repo) -> str { "${r.workspace}/${r.slug}" }
+
+/// Its place in the API, for paths such as `repositories/ws/repo/pullrequests`.
+pub fn Repo.api_path(r: Repo) -> str { "repositories/${bb.api.escaped(r.workspace)}/${bb.api.escaped(r.slug)}" }
+
+pub fn Repo.web_url(r: Repo) -> str { "https://${bb.HOST}/${r.full_name()}" }
+
+/// Reads `[HOST/]WORKSPACE/REPO` or a repository's URL.
+pub fn parse_repo(text: str) -> Repo fails { bb.Stop } {
+    if text.contains("://") || text.starts_with("git@") {
+        return repo_of_url(text) ?? fail bb.stop("${bb.text.quoted(text)} isn't a Bitbucket Cloud repository")
+    }
+    let words = text.split("/")
+    if words.contains("") || words.len() < 2 || words.len() > 3 {
+        fail bb.stop("expected the \"[HOST/]WORKSPACE/REPO\" format, got ${bb.text.quoted(text)}")
+    }
+    if words.len() == 3 {
+        if words[0].lower() != bb.HOST { fail bb.stop("bb works with ${bb.HOST} only, not ${words[0]}") }
+        return Repo { workspace: words[1].clone(), slug: words[2].clone() }
+    }
+    Repo { workspace: words[0].clone(), slug: words[1].clone() }
+}
+
+/// The repository behind a git or web address, or `.None` when it isn't on Bitbucket Cloud.
+/// Reads `git@HOST:ws/repo.git`, `ssh://git@HOST[:port]/ws/repo.git` and `https://[user@]HOST/ws/repo`.
+pub fn repo_of_url(url: str) -> Option<Repo> {
+    let (scheme, after) = bb.text.cut(url, "://")
+    let address = after ?? url.clone()
+    let (host_part, path) = if after.is_some() { bb.text.cut(address, "/") } else { bb.text.cut(address, ":") }
+    if after.is_some() && !(scheme is "https" | "http" | "ssh" | "git") { return .None }
+    let place = path ?? return .None
+    let (user, rest) = bb.text.cut(host_part, "@")
+    let (host, _port) = bb.text.cut(rest ?? user, ":")
+    if !(host.lower() is "bitbucket.org" | "www.bitbucket.org" | "altssh.bitbucket.org") { return .None }
+    let words: Vec<str> = []
+    for word in place.split("/") {
+        if !word.is_empty() { words.push(word.clone()) }
+    }
+    if words.len() < 2 { return .None }
+    let slug = words[1].clone()
+    if slug.ends_with(".git") { slug = slug[..slug.len() - 4].clone() }
+    .Some(Repo { workspace: words[0].clone(), slug })
+}

@@ -1,4 +1,4 @@
-namespace bb
+namespace bb.output
 
 priv fn sample() -> Table {
     Table { headers: ["id", "title"], rows: [["#1", "Fix the\ncart"], ["#12", "Añadir una página muy larga"]] }

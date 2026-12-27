@@ -1,0 +1,18 @@
+namespace bb.platform
+
+/// Runs git and answers what it printed.
+pub fn git(args: Vec<str>) -> str needs { std.sys.Process } fails { bb.Stop } {
+    let ran = run("git", args, "")?
+    if ran.code != 0 { fail bb.stop("failed to run git: ${ran.err.trim()}") }
+    ran.text()
+}
+
+/// Runs git with the terminal attached, so it can show progress and ask questions.
+pub fn git_attached(args: Vec<str>) needs { std.sys.Process } fails { bb.Stop } {
+    let command = std.sys.command("git")
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    for arg in args { std.sys.arg(mut command, arg) }
+    let ran = std.sys.Process.run_status(command) catch { e => fail bb.io_stop(e) }
+    if !(ran.status is .Code(0)) { fail bb.silent(1) }
+}

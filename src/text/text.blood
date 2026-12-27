@@ -1,0 +1,40 @@
+namespace bb.text
+
+/// `a, b,c` as its parts, trimmed, without empty ones.
+pub fn comma_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") {
+        let word = part.trim()
+        if !word.is_empty() { out.push(word) }
+    }
+    out
+}
+
+/// `text` before the first `mark`, and what follows it when `mark` is there.
+pub fn cut(text: str, mark: str) -> (str, Option<str>) {
+    match (try text.find(mark)).ok() {
+        .Some(at) => (text[..at].clone(), .Some(text[at + mark.len()..].clone())),
+        .None => (text.clone(), .None),
+    }
+}
+
+/// `text` in double quotes with JSON's escapes, which are Go's `%q` for ordinary text.
+pub fn quoted(text: str) -> str {
+    std.json.encode<str>(text)
+}
+
+/// `text` cut to `width` terminal cells, ending in `...` when something was lost.
+pub fn shorten(text: str, width: u64) -> str {
+    if text.str_width() <= width { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.text.next_grapheme(text, at)
+        let piece = text[at..end].clone()
+        if out.str_width() + piece.str_width() + 3 > width { break }
+        out.push(piece)
+        at = end
+    }
+    out.push("...")
+    out
+}

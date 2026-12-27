@@ -9,7 +9,9 @@ pub struct Stop {
 }
 
 const EXIT_CANCEL: u8 = 2
+
 const EXIT_AUTH: u8 = 4
+
 const EXIT_PENDING: u8 = 8
 
 /// A plain failure: `message` on stderr, exit 1.

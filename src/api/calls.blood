@@ -1,0 +1,78 @@
+namespace bb.api
+
+const API: str = "https://api.bitbucket.org/2.0"
+
+/// Where the API is. `BB_API_URL` points tests at a server on this machine, and nowhere else.
+pub fn base() -> str needs { std.sys.Env } fails { bb.Stop } {
+    let .Some(url) = std.sys.Env.var_non_empty("BB_API_URL") else { return API.clone() }
+    if !url.starts_with("http://127.0.0.1:") { fail bb.stop("BB_API_URL can only be an http://127.0.0.1:PORT address") }
+    url
+}
+
+/// The full address of `path`, which may already be one. Anything outside the API is refused,
+/// because every request carries the user's token.
+pub fn url(path: str) -> str needs { std.sys.Env } fails { bb.Stop } {
+    let base = base()?
+    if path.contains("://") {
+        if path.starts_with("$base/") { return path.clone() }
+        fail bb.stop("bb only sends requests to $base, not ${bb.text.quoted(path)}")
+    }
+    let rest = if path.starts_with("/") { path[1..] } else { path[..] }
+    "$base/$rest"
+}
+
+/// What the server said went wrong, or the bare status.
+pub fn error_text(response: Response) -> str {
+    let body = response.json()
+    let message = bb.json.text_at(body, "error.message")
+    let needed = bb.json.list_at(body, "error.detail.required")
+    if !needed.is_empty() {
+        message.push(" It needs: ${std.text.join([bb.json.text_of(scope) for scope in needed], ", ")}.")
+    }
+    if message.is_empty() { "HTTP ${response.status}" } else { "$message (HTTP ${response.status})" }
+}
+
+/// Calls the API at `path` and answers its JSON, or `Null` when there is no body.
+pub fn call(method: str, path: str, body: Option<std.json.Value>) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bb.Stop } {
+    let request = Request { method: method.clone(), url: url(path)?, headers: ["Accept: application/json"] }
+    if body is .Some(value) {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(std.json.encode<std.json.Value>(value))
+        request.body = .Text(bytes)
+        request.headers.push("Content-Type: application/json")
+    }
+    let response = send(request, bb.account.credential()?)?
+    check_status(response, request.url)?
+    if response.body.is_empty() { return .Null }
+    response.json()
+}
+
+pub fn check_status(response: Response, url: str) fails { bb.Stop } {
+    if response.status < 300 { return }
+    let message = "${error_text(response)}\n$url"
+    if response.status == 401 {
+        fail bb.Stop { code: bb.EXIT_AUTH, message: "$message\nTry authenticating with:  bb auth login" }
+    }
+    fail bb.stop(message)
+}
+
+/// Up to `limit` items of the paged collection at `path`.
+pub fn pages(path: str, limit: u64) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bb.Stop } {
+    let out: Vec<std.json.Value> = []
+    let next = path.clone()
+    while !next.is_empty() && out.len() < limit {
+        let page = call("GET", next, .None)?
+        for item in bb.json.list_at(page, "values") {
+            if out.len() < limit { out.push(item.clone()) }
+        }
+        next = bb.json.text_at(page, "next")
+    }
+    out
+}
+
+/// `text` escaped for one segment of a path or one value of a query.
+pub fn escaped(text: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, text, .Component)
+    out
+}
