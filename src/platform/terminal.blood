@@ -22,6 +22,13 @@ pub fn terminal_width() -> u64 needs { std.sys.Tty } {
     if size.cols == 0 { 80 } else { size.cols.to_u64() }
 }
 
+pub fn terminal_height() -> u64 needs { std.sys.Tty } {
+    let out = std.os.from_raw(1)
+    defer { let _ = std.os.into_raw(move out) }
+    let size = std.sys.Tty.winsize(out) catch { _ => return 24 }
+    if size.rows == 0 { 24 } else { size.rows.to_u64() }
+}
+
 /// `text` in an ANSI style (`1` bold, `32` green) when stream `fd` shows colors.
 pub fn styled(text: str, style: str, fd: i32) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     if color_on(fd) { "\u{1b}[${style}m$text\u{1b}[0m" } else { text.clone() }
@@ -62,7 +69,7 @@ pub fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { bb.Stop }
 /// Asks for a line of text. Ctrl-D cancels.
 pub fn ask(question: str, fallback: str) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
     let hint = if fallback.is_empty() { "" } else { " ($fallback)" }
-    std.sys.Stdio.write_err_bytes("${styled("?", "32", 2)} $question$hint ") catch { e => fail bb.io_stop(e) }
+    std.sys.Stdio.write_err_bytes("${styled("?", "32", 2)} ${styled(question, "1", 2)}${styled(hint, "90", 2)} ") catch { e => fail bb.io_stop(e) }
     let line = std.bytes.Bytes.new()
     while !line.view_of().ends_with(b"\n") {
         if (std.sys.Stdio.read_in(mut line) catch { e => fail bb.io_stop(e) }) == 0 { fail bb.silent(bb.EXIT_CANCEL) }
@@ -85,7 +92,7 @@ pub fn confirm(question: str, fallback: bool) -> bool needs { std.sys.Env, std.s
 
 /// Asks for a secret without showing it. Ctrl-C and Ctrl-D cancel.
 pub fn ask_secret(question: str) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc, std.sys.Tty } fails { bb.Stop } {
-    let typed = std.sys.Tty.prompt_no_echo("${styled("?", "32", 2)} $question ", 16384) catch {
+    let typed = std.sys.Tty.prompt_no_echo("${styled("?", "32", 2)} ${styled(question, "1", 2)} ", 16384) catch {
         std.sys.IoError { kind: .UnexpectedEof, .. } => fail bb.silent(bb.EXIT_CANCEL),
         std.sys.IoError { kind: .Other(code), .. } if code == std.os.EINTR => fail bb.silent(bb.EXIT_CANCEL),
         e => fail bb.io_stop(e),
@@ -98,8 +105,9 @@ pub fn told(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails {
     if std.sys.Stdio.is_tty(1) { print("${styled("✓", "32", 1)} $text\n")? }
 }
 
-/// Lets a person pick one of `options` by its number, and returns its place in the list.
-pub fn choose(question: str, options: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+/// Lets a person pick one of `options`, and returns its place in the list.
+pub fn choose(question: str, options: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { bb.Stop } {
+    if run_menu(Menu { question: question.clone(), options: options.clone(), several: false, taken: [] })? is .Some(taken) { return taken[0] }
     for i in 0..options.len() { print("  ${i + 1}. ${options[i]}\n")? }
     let answer = ask("$question (1-${options.len()})", "1")?
     let picked = std.num.parse_u64(answer) ?? 0
@@ -108,13 +116,14 @@ pub fn choose(question: str, options: Vec<str>) -> u64 needs { std.sys.Env, std.
 }
 
 /// Lets a person pick any number of `options`, and returns their places in the list. `usual` are
-/// those to take when the answer is empty.
-pub fn choose_several(question: str, options: Vec<str>, usual: Vec<u64>) -> Vec<u64> needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+/// those taken at the start.
+pub fn choose_several(question: str, options: Vec<str>, usual: Vec<u64>) -> Vec<u64> needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { bb.Stop } {
+    if run_menu(Menu { question: question.clone(), options: options.clone(), several: true, taken: usual.clone() })? is .Some(taken) { return taken }
     for i in 0..options.len() { print("  ${i + 1}. ${options[i]}\n")? }
     let fallback = std.text.join(["${i + 1}" for i in usual], ",")
     let out: Vec<u64> = []
     while out.is_empty() {
-        let answer = ask("$question Numbers, separated by commas:", fallback)?
+        let answer = ask("$question (1-${options.len()}, separated by commas)", fallback)?
         for word in bb.text.comma_list(answer.replace(" ", ",")) {
             let picked = std.num.parse_u64(word) ?? 0
             if picked == 0 || picked > options.len() { fail bb.stop("${bb.text.quoted(word)} isn't one of the choices") }

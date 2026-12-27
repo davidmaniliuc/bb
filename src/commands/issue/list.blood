@@ -38,7 +38,7 @@ pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     }
     if std.sys.Stdio.is_tty(1) {
         // The count is Jira's estimate, so it can lag behind what was just listed.
-        let total = std.num.max(project.site.count(jql)?, found.len())
+        let total = std.num.max(project.site.count(jql), found.len())
         let heading = if has_filters {
             "Showing ${found.len()} of ${bb.text.plural(total, "issue")} in ${project.key} that ${if total == 1 { "matches" } else { "match" }} your search"
         } else {
@@ -53,11 +53,16 @@ priv fn quoted(text: str) -> str { bb.api.filter_word(text) }
 
 priv fn print_issues(issues: Vec<bb.jira.Issue>, indent: str) needs { bb.System } fails { bb.Stop } {
     let tty = std.sys.Stdio.is_tty(1)
-    let table = bb.output.Table { headers: if tty { ["id", "status", "title", "labels", "updated"] } else { ["id", "state", "title", "labels", "updated"] } }
+    let table = bb.output.Table { headers: if tty { ["id", "status", "priority", "title", "labels", "updated"] } else { ["id", "state", "title", "labels", "updated"] } }
     for issue in issues {
         let row: Vec<bb.output.Cell> = [bb.output.Cell { text: "$indent${issue.key()}", style: if issue.is_closed() { "35" } else { "32" } }]
         // A script gets gh's columns.
-        row.push(bb.output.plain(if tty { issue.status() } else { issue.state() }))
+        if tty {
+            row.push(bb.output.Cell { text: issue.status(), style: issue.status_style() })
+            row.push(bb.output.plain(issue.priority()))
+        } else {
+            row.push(bb.output.plain(issue.state()))
+        }
         row.push(bb.output.plain(bb.text.one_line(issue.title())))
         row.push(bb.output.plain(std.text.join(issue.labels(), ", ")))
         row.push(bb.output.time_cell(issue.updated_at()))

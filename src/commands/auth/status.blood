@@ -60,7 +60,7 @@ priv fn Login.text(l: Login, show_token: bool) -> str needs { std.sys.Env, std.s
         .Ok(identity) => {
             let out = "  ${bb.platform.styled("✓", "32", 1)} Logged in to ${l.host} account $name (${l.source})\n"
             out.push("  - Active account: ${l.active}\n")
-            out.push("  - Git operations protocol: ${l.protocol}\n")
+            if l.host == bb.HOST { out.push("  - Git operations protocol: ${l.protocol}\n") }
             out.push("  - Token: ${if show_token { l.token.clone() } else { masked(l.token) }}\n")
             let scopes = std.text.join(["'$scope'" for scope in bb.text.comma_list(identity.scopes)], ", ")
             if !scopes.is_empty() { out.push("  - Token scopes: $scopes\n") }

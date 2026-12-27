@@ -25,6 +25,15 @@ pub fn Issue.state(i: Issue) -> str { if i.is_closed() { "CLOSED" } else { "OPEN
 /// Its column in the project's workflow, such as `In Review`.
 pub fn Issue.status(i: Issue) -> str { bb.json.text_at(i.data, "fields.status.name") }
 
+/// The style of its status: grey before the work, yellow during it, and purple after.
+pub fn Issue.status_style(i: Issue) -> str {
+    match bb.json.text_at(i.data, "fields.status.statusCategory.key") {
+        "done" => "35",
+        "indeterminate" => "33",
+        _ => "90",
+    }
+}
+
 pub fn Issue.priority(i: Issue) -> str { bb.json.text_at(i.data, "fields.priority.name") }
 
 /// `2026-12-31`, or nothing.
@@ -138,12 +147,19 @@ pub fn Issue.reopen(i: Issue) needs { bb.System } fails { bb.Stop } {
 /// The step that leads to the status called `name`, or `.None` when it is there already.
 pub fn Issue.way_to(i: Issue, name: str) -> Option<std.json.Value> needs { bb.System } fails { bb.Stop } {
     if i.status().lower() == name.lower() { return .None }
-    let ways = i.transitions(["new", "indeterminate", "done"])?
-    for way in ways {
-        if bb.json.text_at(way, "to.name").lower() == name.lower() { return .Some(way.clone()) }
+    let (ways, names) = i.ways()?
+    for n in 0..ways.len() {
+        if names[n].lower() == name.lower() { return .Some(ways[n].clone()) }
     }
-    let open = std.text.join([bb.json.text_at(w, "to.name") for w in ways], ", ")
+    let open = std.text.join(names, ", ")
     fail bb.stop("${i.key()} can't go from ${bb.text.quoted(i.status())} to ${bb.text.quoted(name)}; its workflow allows: ${if open.is_empty() { "nothing" } else { open }}")
+}
+
+/// Every step its workflow allows now, and the names of the statuses they lead to.
+pub fn Issue.ways(i: Issue) -> (Vec<std.json.Value>, Vec<str>) needs { bb.System } fails { bb.Stop } {
+    let ways = i.transitions(["new", "indeterminate", "done"])?
+    let names = [bb.json.text_at(w, "to.name") for w in ways]
+    (ways, names)
 }
 
 /// The steps its workflow allows now to statuses of these categories, in the categories' order.

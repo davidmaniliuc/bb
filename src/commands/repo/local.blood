@@ -30,8 +30,7 @@ pub fn set_default(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         bb.platform.print("Found only one known remote repo, ${bb.platform.styled(all[0].repo.full_name(), "1", 1)} on ${bb.HOST}.\n")?
         all[0].repo.clone()
     } else {
-        for remote in all { bb.platform.print("  ${remote.repo.full_name()} (${remote.name})\n")? }
-        bb.repo.parse_repo(bb.platform.ask("Which repository should be the default?", all[0].repo.full_name())?)?
+        all[bb.platform.choose("Which repository should be the default?", ["${r.repo.full_name()} (${r.name})" for r in all])?].repo.clone()
     }
     for remote in all {
         if remote.repo.full_name().lower() != wanted.full_name().lower() { continue }

@@ -37,16 +37,23 @@ pub fn Table.render(t: Table, width: Option<u64>, colored: bool) -> str {
     shrink(mut widths, available)
     let lines: Vec<Vec<Cell>> = [[plain(h.upper()) for h in t.headers]]
     for row in t.rows { lines.push(row.clone()) }
+    let is_header = true
     for line in lines {
         for i in 0..line.len() {
             let cell = bb.text.shorten(line[i].text.replace("\n", " "), widths[i])
             let gap = widths[i] - cell.str_width()
+            if colored && is_header {
+                for _ in 0..gap { cell.push(" ") }
+                out.push("${paint(cell, "2;4", true)}${if i + 1 < line.len() { "  " } else { "" }}")
+                continue
+            }
             out.push(paint(cell, line[i].style, colored))
             if line[i + 1..].any({ c => !c.text.is_empty() }) {
                 for _ in 0..gap + 2 { out.push(" ") }
             }
         }
         out.push("\n")
+        is_header = false
     }
     out
 }

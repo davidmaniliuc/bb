@@ -45,8 +45,7 @@ pub fn review(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if kinds.is_empty() {
         if !body.is_empty() { fail bb.misuse("--body unsupported without --approve, --request-changes, or --comment") }
         if !bb.platform.can_prompt() { fail bb.misuse("--approve, --request-changes, or --comment required when not running interactively") }
-        kinds.push(bb.platform.ask("What kind of review do you want to give, comment, approve or request-changes?", "comment")?)
-        if !(kinds[0] is "approve" | "request-changes" | "comment") { fail bb.stop("a review is comment, approve or request-changes, not ${bb.text.quoted(kinds[0])}") }
+        kinds.push(["comment", "approve", "request-changes"][bb.platform.choose("What kind of review do you want to give?", ["Comment", "Approve", "Request changes"])?].clone())
         if bb.platform.confirm("Write a review body?", kinds[0] != "approve")? { body = bb.platform.edit_text("")? }
     }
     let kind = kinds[0].clone()

@@ -23,20 +23,28 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         fail bb.stop("head branch ${bb.text.quoted(source.branch)} is the same as base branch ${bb.text.quoted(base)}, cannot create a pull request")
     }
     if source.push_to is .Some(remote) && !call.on("dry-run") { push(remote, source.branch)? }
-    if call.on("web") {
-        let url = bb.api.with_query("${repo.web_url()}/pull-requests/new", [("source", source.branch), ("dest", base)])
-        return bb.platform.open_browser(url)?
-    }
+    let page = bb.api.with_query("${repo.web_url()}/pull-requests/new", [("source", source.branch.clone()), ("dest", base.clone())])
+    if call.on("web") { return bb.platform.open_browser(page)? }
     if already_open(repo, source, base)? is .Some(pull) {
         fail bb.stop("a pull request for branch ${bb.text.quoted(source.branch)} into branch ${bb.text.quoted(base)} already exists:\n${pull.web_url()}")
+    }
+    let is_draft = call.on("draft")
+    if std.sys.Stdio.is_tty(1) && !call.on("dry-run") {
+        let kind = if is_draft { "draft pull request" } else { "pull request" }
+        std.sys.Stdio.eprintln("\nCreating $kind for ${bb.platform.styled(source.branch, "36", 2)} into ${bb.platform.styled(base, "36", 2)} in ${repo.full_name()}\n")
     }
     let (title, body) = words(call, repo, source, base)?
     if title.trim().is_empty() { fail bb.stop("pull request title must not be blank") }
     let reviewers = call.list("reviewer")
     if call.on("dry-run") { return show_dry_run(call, title, body, base, source.branch, reviewers)? }
-    if std.sys.Stdio.is_tty(1) {
-        let kind = if call.on("draft") { "draft pull request" } else { "pull request" }
-        std.sys.Stdio.eprintln("\nCreating $kind for ${bb.platform.styled(source.branch, "36", 2)} into ${bb.platform.styled(base, "36", 2)} in ${repo.full_name()}\n")
+    if is_asking(call) {
+        let choices: Vec<str> = if is_draft { ["Submit as draft", "Continue in browser", "Cancel"] } else { ["Submit", "Submit as draft", "Continue in browser", "Cancel"] }
+        match choices[bb.platform.choose("What's next?", choices)?] {
+            "Submit as draft" => is_draft = true,
+            "Continue in browser" => return bb.platform.open_browser(page)?,
+            "Cancel" => fail bb.silent(bb.EXIT_CANCEL),
+            _ => {},
+        }
     }
     let origin: Vec<(str, std.json.Value)> = [("branch", bb.json.object([("name", bb.json.string(source.branch))]))]
     if source.repo != repo { origin.push(("repository", bb.json.object([("full_name", bb.json.string(source.repo.full_name()))]))) }
@@ -45,7 +53,7 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         ("description", bb.json.string(body)),
         ("source", bb.json.object(origin)),
         ("destination", bb.json.object([("branch", bb.json.object([("name", bb.json.string(base))]))])),
-        ("draft", bb.json.boolean(call.on("draft"))),
+        ("draft", bb.json.boolean(is_draft)),
     ]
     if !reviewers.is_empty() { request.push(("reviewers", bb.pulls.people(bb.pulls.find_people(repo.workspace, reviewers)?))) }
     let made = bb.pulls.PullRequest { data: bb.api.call("POST", "${repo.api_path()}/pullrequests", .Some(bb.json.object(request)))?, repo }
@@ -124,6 +132,12 @@ priv fn already_open(repo: bb.repo.Repo, source: Source, base: str) -> Option<bb
     .None
 }
 
+/// Whether a person still has to give the title or the description.
+priv fn is_asking(call: bb.cli.Call) -> bool needs { bb.System } {
+    let has_text = call.given("title") && (call.given("body") || call.given("body-file"))
+    bb.platform.can_prompt() && !is_filling(call) && !call.on("editor") && !has_text
+}
+
 /// The title and description, from the flags, the commits, or the user.
 priv fn words(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str) -> (str, str) needs { bb.System } fails { bb.Stop } {
     let title = ""
@@ -144,7 +158,7 @@ priv fn words(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str) 
         let (first, rest) = bb.text.cut(bb.platform.edit_text("$title\n\n$body")?, "\n")
         return (first.trim(), (rest ?? "").trim())
     }
-    if bb.platform.can_prompt() && !is_filling(call) {
+    if is_asking(call) {
         if !call.given("title") { title = bb.platform.ask("Title", title)? }
         if !call.given("body") && !call.given("body-file") && bb.platform.confirm("Edit the description?", false)? {
             body = bb.platform.edit_text(body)?

@@ -16,11 +16,14 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let parent: Option<bb.jira.Issue> = if call.text("parent") is .Some(text) { .Some(site.load(project.issue_key(text)?)?) } else { .None }
     let blockers = [project.issue_key(text)? for text in call.list("blocked-by")]
     let blocked = [project.issue_key(text)? for text in call.list("blocking")]
-    let kind = project.issue_type(call.text("type"), parent)?
-    if prompting && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("\nCreating issue in ${project.key}\n") }
+    // Someone who gave the title and the text as flags wants no questions.
+    let asking = prompting && (title.is_empty() || body.is_none())
+    if prompting && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("\nCreating issue in ${bb.platform.styled(project.key, "36", 2)}\n") }
+    let kind = if asking && !call.given("type") && parent.is_none() { project.ask_type()? } else { project.issue_type(call.text("type"), parent)? }
     if title.is_empty() { title = bb.platform.ask("Title", "")? }
     if title.trim().is_empty() { fail bb.stop("title can't be blank") }
     let text = body ?? if bb.platform.confirm("Write a description?", false)? { bb.platform.edit_text("")? } else { "" }
+    if asking && bb.platform.choose("What's next?", ["Submit", "Cancel"])? == 1 { fail bb.silent(bb.EXIT_CANCEL) }
     let fields: Vec<(str, std.json.Value)> = [
         ("project", bb.json.object([("key", bb.json.string(project.key))])),
         ("summary", bb.json.string(title)),
@@ -43,7 +46,10 @@ priv fn person(id: str) -> std.json.Value { bb.json.object([("accountId", bb.jso
 
 pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.args.is_empty() { fail bb.stop("requires at least 1 arg(s), only received 0") }
-    if !call.flags.any({ f => f.name != "repo" }) { fail bb.misuse("field to edit flag required when not running interactively") }
+    if !call.flags.any({ f => f.name != "repo" }) {
+        if call.args.len() == 1 && bb.platform.can_prompt() { return edit_by_asking(call)? }
+        fail bb.misuse("field to edit flag required when not running interactively")
+    }
     for pair in [("milestone", "remove-milestone"), ("parent", "remove-parent")] {
         if call.given(pair.0) && call.given(pair.1) { fail bb.misuse("specify only one of `--${pair.0}` or `--${pair.1}`") }
     }
@@ -86,6 +92,29 @@ pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         if way is .Some(step) { issue.follow(step, .None)? }
         bb.platform.print("${issue.web_url()}\n")?
     }
+}
+
+/// Asks what to change about one issue. Everything is answered before anything changes.
+priv fn edit_by_asking(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let issue = chosen(call)?
+    std.sys.Stdio.eprintln("\n${bb.platform.styled(issue.key(), "36", 2)} ${issue.title()}\n")
+    let picked = bb.platform.choose_several("What would you like to edit?", ["Status (${issue.status()})", "Title", "Description"], [])?
+    let step: Option<std.json.Value> = .None
+    let fields: Vec<(str, std.json.Value)> = []
+    if picked.contains(0) {
+        let (ways, names) = issue.ways()?
+        if ways.is_empty() { fail bb.stop("${issue.key()}'s workflow allows no step from ${bb.text.quoted(issue.status())}") }
+        step = .Some(ways[bb.platform.choose("Move it to", names)?].clone())
+    }
+    if picked.contains(1) {
+        let title = bb.platform.ask("Title", issue.title())?
+        if title.trim().is_empty() { fail bb.stop("title can't be blank") }
+        fields.push(("summary", bb.json.string(title)))
+    }
+    if picked.contains(2) { fields.push(("description", bb.json.string(bb.platform.edit_text(issue.body())?))) }
+    if !fields.is_empty() { let _ = issue.site.call("PUT", issue.path(), .Some(bb.json.object([("fields", bb.json.object(fields))])))? }
+    if step is .Some(way) { issue.follow(way, .None)? }
+    bb.platform.print("${issue.web_url()}\n")?
 }
 
 priv fn set_parent(site: bb.jira.Site, key: str, parent: std.json.Value) needs { bb.System } fails { bb.Stop } {

@@ -1,0 +1,57 @@
+namespace bb.platform
+
+priv fn menu(several: bool) -> Menu {
+    Menu { question: "Which?", options: ["Apple", "Éclair", "Banana"], several, taken: [] }
+}
+
+/// The menu after these keys were typed, and whether the last one finished it.
+priv fn typed(several: bool, keys: str) -> (Menu, bool) {
+    let m = menu(several)
+    let input = std.bytes.Bytes.new()
+    input.push_str(keys)
+    let finished = false
+    while next_key(mut input) is .Some(key) { finished = m.press(key) }
+    (m, finished)
+}
+
+test "arrows move around the ends and enter takes" {
+    let cases: Vec<(str, u64)> = [("\r", 0), ("\u{1b}[B\r", 1), ("\u{1b}[A\r", 2), ("\u{1b}OB\u{1b}OB\u{1b}OB\r", 0)]
+    for case in cases {
+        let (m, finished) = typed(false, case.0)
+        assert finished && m.taken == [case.1]
+    }
+}
+
+test "typing filters, and erasing takes back a whole letter" {
+    let (m, finished) = typed(false, "ban\r")
+    assert finished && m.taken == [2]
+    let (m, finished) = typed(false, "zzz\r")
+    assert !finished && m.matching().is_empty()
+    let (m, _) = typed(false, "é\u{7f}")
+    assert m.filter == "" && m.matching().len() == 3
+}
+
+test "several can be taken, but never none" {
+    let (m, finished) = typed(true, " \u{1b}[B\u{1b}[B \r")
+    assert finished && m.taken == [0, 2]
+    let (m, finished) = typed(true, "\u{1b}[C\u{1b}[D\r")
+    assert !finished && m.needs_one
+}
+
+test "a key that came in part waits for the rest" {
+    let input = std.bytes.Bytes.new()
+    for part in ["\u{1b}", "[", "1;5"] {
+        input.push_str(part)
+        assert next_key(mut input) == .None
+    }
+    input.push_str("Bx")
+    assert next_key(mut input) == .Some(Key.Down)
+    assert next_key(mut input) == .Some(Key.Text { typed: "x" })
+}
+
+test "the lines fit, and follow the cursor" {
+    let m = menu(false)
+    m.at = 2
+    let lines = m.lines(20, 2, false)
+    assert lines == ["? Which?", "[Use arrows to mo...", "  Éclair", "> Banana"]
+}

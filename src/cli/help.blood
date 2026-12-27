@@ -17,6 +17,9 @@ pub fn help_topic(name: str) -> Option<str> {
             BB_JIRA_PROJECT: the key of the Jira project to use, instead of the one in this
             repository's git configuration (`git config bb.jira-project KEY`).
 
+            BB_ACCESSIBLE_PROMPTER: set to any value to answer menus by typing a number, which works
+            with a screen reader. Otherwise the arrow keys move and typing filters.
+
             BB_REPO: the repository to use, as WORKSPACE/REPO, instead of the one in this directory.
 
             BB_WORKSPACE: the workspace to use for repositories named without one.

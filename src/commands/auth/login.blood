@@ -44,6 +44,8 @@ pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         if choice == 0 { heading("Step 2 of 2: Jira. Atlassian gives each product a token of its own") }
         let _ = log_in(call, ask_site()?, true, email)?
     }
+    let next = if choice == 2 { "`bb issue list` shows the project's issues" } else if choice == 1 { "`bb pr list` shows the repository's pull requests" } else { "`bb status` shows your pull requests and issues" }
+    std.sys.Stdio.eprintln("\nYou're ready: $next.")
 }
 
 priv fn heading(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } { std.sys.Stdio.eprintln("\n${bb.platform.styled(text, "1", 2)}") }
@@ -99,7 +101,11 @@ priv fn log_in(call: bb.cli.Call, host: str, prompting: bool, email: str) -> str
                 },
                 .Err(problem) => {
                     if !prompting { fail problem.clone() }
-                    bb.platform.warn(problem.message)
+                    bb.platform.warn(if is_jira && problem.code == bb.EXIT_AUTH {
+                        "Jira didn't accept this email and token. Was the token made for Jira, with the scopes above?"
+                    } else {
+                        problem.message.clone()
+                    })
                     if !bb.platform.confirm("Try again?", true)? { fail bb.silent(problem.code) }
                     proposed = who.email.clone()
                 },
@@ -138,8 +144,8 @@ priv fn check_token(host: str, who: bb.account.Credential) -> Identity needs { b
 /// Says how to make the token, and opens the page for it.
 priv fn explain_token(is_jira: bool) needs { bb.System } fails { bb.Stop } {
     let (product, scopes) = if is_jira { ("Jira", bb.cli.JIRA_SCOPES) } else { ("Bitbucket", bb.cli.TOKEN_SCOPES) }
-    let more = if is_jira { "" } else { "\nTo create, edit and delete repositories, and to set pipeline secrets and variables, add:\n  ${std.text.join(bb.text.comma_list(bb.cli.MORE_SCOPES), "\n  ")}\n" }
-    std.sys.Stdio.eprintln("\nCreate a token at ${bb.cli.TOKEN_PAGE}\nChoose \"Create API token with scopes\", then $product, then these scopes:\n  ${std.text.join(bb.text.comma_list(scopes), "\n  ")}\n$more")
+    let more = if is_jira { "" } else { "\n     To create, edit and delete repositories, and to set pipeline secrets and variables, add:\n       ${std.text.join(bb.text.comma_list(bb.cli.MORE_SCOPES), "\n       ")}\n" }
+    std.sys.Stdio.eprintln("\nbb needs an API token for $product:\n  1. Open ${bb.platform.styled(bb.cli.TOKEN_PAGE, "36", 2)}\n  2. Choose ${bb.platform.styled("Create API token with scopes", "1", 2)}, then ${bb.platform.styled(product, "1", 2)}\n  3. Take these scopes:\n       ${std.text.join(bb.text.comma_list(scopes), "\n       ")}\n$more")
     if bb.platform.confirm("Open that page in your browser?", true)? {
         bb.platform.open_browser(bb.cli.TOKEN_PAGE) catch { bb.Stop { message, .. } => bb.platform.warn(message) }
     }

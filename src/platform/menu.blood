@@ -1,0 +1,202 @@
+/// Menus for a terminal, like gh's: arrows move, typing filters and Enter takes.
+namespace bb.platform
+
+/// What a person pressed.
+@derive(std.Eq)
+pub enum Key {
+    Up
+    Down
+    /// Left and right choose nothing and everything, where several can be taken.
+    Left
+    Right
+    Enter
+    Erase
+    Cancel
+    Text { typed: str }
+    Other
+}
+
+/// Takes the first key out of `input`, or `.None` when the rest of it hasn't arrived.
+pub fn next_key(mut input: std.bytes.Bytes) -> Option<Key> {
+    let bytes = input.view_of().to_vec()
+    if bytes.is_empty() { return .None }
+    let first = bytes[0]
+    let size: u64 = 1
+    let key = Key.Other
+    if first == 27 {
+        if bytes.len() == 1 { return .None }
+        if bytes[1] is '[' | 'O' {
+            // The sequence ends at its first letter or `~`.
+            let end: u64 = 2
+            while end < bytes.len() && bytes[end] < 64 { end += 1 }
+            if end == bytes.len() { return .None }
+            size = end + 1
+            key = match bytes[end] {
+                'A' => Key.Up,
+                'B' => Key.Down,
+                'C' => Key.Right,
+                'D' => Key.Left,
+                _ => Key.Other,
+            }
+        }
+    } else if first < 32 || first == 127 {
+        key = match first {
+            13 | 10 => Key.Enter,
+            8 | 127 => Key.Erase,
+            3 | 4 => Key.Cancel,
+            16 => Key.Up,
+            14 => Key.Down,
+            _ => Key.Other,
+        }
+    } else {
+        size = if first < 128 { 1 } else if first >= 240 { 4 } else if first >= 224 { 3 } else { 2 }
+        if bytes.len() < size { return .None }
+        key = Key.Text { typed: std.text.from_utf8_lossy(bytes.slice(0, size).view_of()) }
+    }
+    input.clear()
+    input.push_bytes(bytes.slice(size, bytes.len()).view_of())
+    .Some(key)
+}
+
+pub struct Menu {
+    question: str
+    options: Vec<str>
+    /// Whether any number of options can be taken, and then which are.
+    several: bool
+    taken: Vec<u64>
+    filter: str = ""
+    /// The place of the cursor among the options that match the filter.
+    at: u64 = 0
+    /// Set when Enter came with nothing taken.
+    needs_one: bool = false
+}
+
+pub fn Menu.matching(m: Menu) -> Vec<u64> {
+    [i for i in 0..m.options.len() if m.options[i].lower().contains(m.filter.lower())]
+}
+
+/// Does what `key` asks, and says whether the person has finished.
+pub fn Menu.press(mut m: Menu, key: Key) -> bool {
+    let shown = m.matching()
+    m.needs_one = false
+    match key {
+        .Up => if !shown.is_empty() { m.at = if m.at == 0 { shown.len() - 1 } else { m.at - 1 } },
+        .Down => if !shown.is_empty() { m.at = if m.at + 1 >= shown.len() { 0 } else { m.at + 1 } },
+        .Right => if m.several {
+            for i in shown {
+                if !m.taken.contains(i) { m.taken.push(i) }
+            }
+        },
+        .Left => if m.several { m.taken.retain({ i => !shown.contains(i) }) },
+        .Enter => {
+            if m.several {
+                m.needs_one = m.taken.is_empty()
+                return !m.needs_one
+            }
+            if shown.is_empty() { return false }
+            m.taken = [shown[m.at]]
+            return true
+        },
+        .Erase => {
+            if !m.filter.is_empty() {
+                let end = m.filter.len() - 1
+                while !m.filter.is_char_boundary(end) { end -= 1 }
+                m.filter = m.filter[..end].clone()
+                m.at = 0
+            }
+        },
+        .Text(typed) => {
+            if m.several && typed == " " {
+                if !shown.is_empty() {
+                    let i = shown[m.at]
+                    if m.taken.contains(i) { m.taken.retain({ t => t != i }) } else { m.taken.push(i) }
+                }
+            } else {
+                m.filter.push(typed)
+                m.at = 0
+            }
+        },
+        _ => {},
+    }
+    false
+}
+
+/// The menu as lines that fit `width`, with at most `height` options around the cursor.
+pub fn Menu.lines(m: Menu, width: u64, height: u64, colored: bool) -> Vec<str> {
+    let paint = if colored { "\u{1b}[36m" } else { "" }
+    let plain = if colored { "\u{1b}[0m" } else { "" }
+    let (green, bold) = if colored { ("\u{1b}[32m", "\u{1b}[1m") } else { ("", "") }
+    let hint = if m.needs_one {
+        "[Take at least one with space]"
+    } else if m.several {
+        "[Use arrows to move, space to select, <right> to all, <left> to none, type to filter]"
+    } else {
+        "[Use arrows to move, type to filter]"
+    }
+    // Cut before it is styled, so that the styles take no room.
+    let question = bb.text.shorten("${m.question}${if m.filter.is_empty() { "" } else { " ${m.filter}" }}", width - 2)
+    let head = "$green?$plain $bold$question$plain"
+    let out: Vec<str> = []
+    // The hint gets a line of its own where it doesn't fit beside the question.
+    if question.str_width() + 2 + hint.str_width() + 2 <= width {
+        out.push("$head  $paint$hint$plain")
+    } else {
+        out.push(head)
+        out.push("$paint${bb.text.shorten(hint, width)}$plain")
+    }
+    let shown = m.matching()
+    let first = if m.at < height { 0 } else { m.at + 1 - height }
+    for place in first..std.num.min(shown.len(), first + height) {
+        let i = shown[place]
+        let mark = if !m.several { "" } else if m.taken.contains(i) { "[x]  " } else { "[ ]  " }
+        let line = bb.text.shorten("${if place == m.at { ">" } else { " " }} $mark${m.options[i]}", width)
+        out.push(if place == m.at { "$paint$line$plain" } else { line })
+    }
+    if shown.is_empty() { out.push("  nothing matches") }
+    out
+}
+
+/// Whether the terminal can draw a menu. BB_ACCESSIBLE_PROMPTER asks for numbered lists, which
+/// screen readers can follow.
+priv fn can_draw() -> bool needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if std.sys.Env.var_non_empty("BB_ACCESSIBLE_PROMPTER").is_some() || (std.sys.Env.var("TERM") ?? "") == "dumb" { return false }
+    std.sys.Stdio.is_tty(2) && std.sys.enable_vt_if_console(2)
+}
+
+priv fn draw(text: str) needs { std.sys.Stdio } fails { bb.Stop } {
+    std.sys.Stdio.write_err_bytes(text) catch { e => fail bb.io_stop(e) }
+}
+
+/// Shows `menu` until the person has finished, and returns the places taken, in the options' order.
+/// `.None` means that this terminal can't show one. Ctrl-C and Ctrl-D cancel.
+priv fn run_menu(menu: Menu) -> Option<Vec<u64>> needs { std.sys.Env, std.sys.Stdio, std.sys.Tty, std.os.Libc } fails { bb.Stop } {
+    if !can_draw() { return .None }
+    let keyboard = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move keyboard) }
+    let before = std.sys.Tty.raw_mode(keyboard) catch { _ => return .None }
+    defer { std.sys.Tty.restore(keyboard, before) catch { _ => {} } }
+    let m = menu.clone()
+    let input = std.bytes.Bytes.new()
+    draw("\u{1b}[?25l")?
+    defer { std.sys.Stdio.write_err_bytes("\u{1b}[?25h") catch { _ => {} } }
+    while true {
+        // The last column stays free: some terminals wrap as soon as it is filled.
+        let (width, height) = (std.num.max(terminal_width(), 21) - 1, std.num.max(std.num.min(terminal_height(), 23), 6) - 3)
+        let lines = m.lines(width, height, color_on(2))
+        draw(std.text.join(lines, "\r\n"))?
+        let key = next_key(mut input)
+        while key is .None {
+            if (std.sys.Stdio.read_in(mut input) catch { e => fail bb.io_stop(e) }) == 0 { fail bb.silent(bb.EXIT_CANCEL) }
+            key = next_key(mut input)
+        }
+        let pressed = key ?? Key.Other
+        // Back to the menu's first line, clearing from there.
+        draw("\r${if lines.len() > 1 { "\u{1b}[${lines.len() - 1}A" } else { "" }}\u{1b}[J")?
+        if pressed == Key.Cancel { fail bb.silent(bb.EXIT_CANCEL) }
+        if m.press(pressed) { break }
+    }
+    m.taken.sort()
+    let answer = std.text.join([m.options[i].clone() for i in m.taken], ", ")
+    draw("${styled("?", "32", 2)} ${styled(m.question, "1", 2)} ${styled(answer, "36", 2)}\r\n")?
+    .Some(m.taken.clone())
+}

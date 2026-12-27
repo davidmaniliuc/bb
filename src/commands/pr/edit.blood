@@ -15,8 +15,14 @@ pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
             changes.push(("destination", bb.json.object([("branch", bb.json.object([("name", bb.json.string(base))]))])))
         }
     } else {
-        changes.push(("title", bb.json.string(bb.platform.ask("Title", pull.title())?)))
-        if bb.platform.confirm("Edit the description?", false)? {
+        std.sys.Stdio.eprintln("\n${bb.platform.styled(pull.label(), "36", 2)} ${pull.title()}\n")
+        let picked = bb.platform.choose_several("What would you like to edit?", ["Title", "Description", "Base branch"], [])?
+        if picked.contains(0) { changes.push(("title", bb.json.string(bb.platform.ask("Title", pull.title())?))) }
+        if picked.contains(2) {
+            let base = bb.platform.ask("Base branch", pull.base())?
+            changes.push(("destination", bb.json.object([("branch", bb.json.object([("name", bb.json.string(base))]))])))
+        }
+        if picked.contains(1) {
             changes.push(("description", bb.json.string(bb.platform.edit_text(pull.body())?)))
         }
     }

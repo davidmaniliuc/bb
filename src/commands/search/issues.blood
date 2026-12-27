@@ -27,12 +27,17 @@ pub fn issues(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fa
     let tty = std.sys.Stdio.is_tty(1)
     if tty {
         // The count is Jira's estimate, so it can lag behind what was just listed.
-        bb.platform.print("\nShowing ${found.len()} of ${std.num.max(site.count(jql)?, found.len())} issues\n\n")?
+        bb.platform.print("\nShowing ${found.len()} of ${std.num.max(site.count(jql), found.len())} issues\n\n")?
     }
-    let table = bb.output.Table { headers: ["repo", "id", "title", "labels", "updated"] }
+    let table = bb.output.Table { headers: if tty { ["repo", "id", "status", "priority", "title", "labels", "updated"] } else { ["repo", "id", "state", "title", "labels", "updated"] } }
     for issue in found {
         let row: Vec<bb.output.Cell> = [bb.output.plain(project_of(issue)), bb.output.Cell { text: issue.key(), style: if issue.is_closed() { "35" } else { "32" } }]
-        if !tty { row.push(bb.output.plain(issue.state().lower())) }
+        if tty {
+            row.push(bb.output.Cell { text: issue.status(), style: issue.status_style() })
+            row.push(bb.output.plain(issue.priority()))
+        } else {
+            row.push(bb.output.plain(issue.state().lower()))
+        }
         row.push(bb.output.plain(bb.text.one_line(issue.title())))
         row.push(bb.output.plain(std.text.join(issue.labels(), ", ")))
         row.push(bb.output.time_cell(issue.updated_at()))

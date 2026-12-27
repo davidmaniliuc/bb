@@ -55,7 +55,7 @@ priv fn remark(comment: std.json.Value) -> bb.commands.talk.Remark {
 }
 
 priv fn show_for_people(issue: bb.jira.Issue, remarks: Vec<bb.commands.talk.Remark>, with_comments: bool) needs { bb.System } fails { bb.Stop } {
-    let status = bb.platform.styled(issue.status(), if issue.is_closed() { "35" } else { "32" }, 1)
+    let status = bb.platform.styled(issue.status(), issue.status_style(), 1)
     let out = "${bb.platform.styled(issue.title(), "1", 1)} ${issue.key()}\n"
     out.push("${bb.platform.styled(issue.kind(), "90", 1)} · $status • ${issue.author()} opened ${bb.text.ago(issue.created_at(), std.sys.Clock.wall())} • ${bb.text.plural(remarks.len(), "comment")}\n")
     let parent = bb.json.value_at(issue.data, "fields.parent")

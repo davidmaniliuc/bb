@@ -40,11 +40,11 @@ pub fn merge(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     }
     if chosen.is_empty() {
         if !bb.platform.can_prompt() { fail bb.misuse("--merge, --rebase, or --squash required when not running interactively") }
-        let answer = bb.platform.ask("What merge method would you like to use, merge, squash or rebase?", "merge")?
+        let methods = [("merge", "Create a merge commit"), ("rebase", "Rebase and merge"), ("squash", "Squash and merge")]
+        let answer = methods[bb.platform.choose("What merge method would you like to use?", [m.1.clone() for m in methods])?].0.clone()
         for strategy in STRATEGIES {
             if strategy.0 == answer { chosen.push(strategy.clone()) }
         }
-        if chosen.is_empty() { fail bb.stop("the merge method is merge, squash or rebase, not ${bb.text.quoted(answer)}") }
         if !bb.platform.confirm("Merge pull request ${pull.label()} (${pull.title()})?", true)? { fail bb.silent(bb.EXIT_CANCEL) }
     }
     if call.text("match-head-commit") is .Some(expected) {

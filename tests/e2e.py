@@ -30,6 +30,7 @@ WINDOWS = sys.platform == "win32"
 BB = ROOT / ("bb.exe" if WINDOWS else "bb")
 TOKEN = 'ATATT3x"Ff\\GF0_secret=1A2B'
 EMAIL = "ana@example.com"
+UP, DOWN = "\x1b[A", "\x1b[B"
 GATEWAY = "/jira/ex/jira/11111111-2222-3333-4444-555555555555"
 
 
@@ -165,6 +166,40 @@ class Case(unittest.TestCase):
     def last(self):
         return self.server.seen[-1]
 
+    def talk(self, steps, *args, code=0, stop=False):
+        """Runs bb on a terminal. Each step waits for a text, then types an answer. `stop` ends bb after the last one."""
+        import pty
+        terminal, inside = pty.openpty()
+        own = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
+        running = subprocess.Popen([sys.executable, "-c", own, BB, *args], env={**self.env, "NO_COLOR": "1"}, cwd=self.repo,
+                                   stdin=inside, stdout=inside, stderr=inside, start_new_session=True)
+        os.close(inside)
+        self.addCleanup(running.kill)
+        shown, at = b"", 0
+
+        def read():
+            try:
+                return os.read(terminal, 4096)
+            except OSError:
+                return b""
+        for text, answer in steps:
+            while (found := shown.find(text.encode(), at)) < 0:
+                more = read()
+                self.assertTrue(more, f"bb ended before it said {text!r}:\n{shown.decode()}")
+                shown += more
+            at = found + len(text.encode())
+            os.write(terminal, answer.encode())
+        if stop:
+            running.kill()
+        while more := read():
+            shown += more
+        os.close(terminal)
+        ended = running.wait(60)
+        if not stop:
+            self.assertEqual(ended, code, shown.decode())
+        self.assertNotIn(TOKEN, shown.decode())
+        return shown.decode()
+
 
 class Auth(Case):
     def test_login_round_trip(self):
@@ -266,42 +301,18 @@ class Auth(Case):
             self.assertEqual(self.grants, 2)
             self.bb("auth", "logout")
 
-    def talk(self, typed, *args):
-        """Runs bb on a terminal, answering its questions with the lines of `typed`."""
-        import pty
-        terminal, inside = pty.openpty()
-        own = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
-        running = subprocess.Popen([sys.executable, "-c", own, BB, *args], env={**self.env, "NO_COLOR": "1"}, cwd=self.repo,
-                                   stdin=inside, stdout=inside, stderr=inside, start_new_session=True)
-        os.close(inside)
-        # Each line is typed only once bb asks for it, because the hidden prompt drops what came before.
-        shown = b""
-        for line in typed.splitlines():
-            asked = shown.count(b"? ")
-            while shown.count(b"? ") == asked or not re.search(rb"[):] $", shown):
-                try:
-                    shown += os.read(terminal, 4096)
-                except OSError:
-                    self.fail(f"bb ended before {line!r} was typed:\n{shown.decode()}")
-            os.write(terminal, line.encode() + b"\n")
-        try:
-            while more := os.read(terminal, 4096):
-                shown += more
-        except OSError:
-            pass
-        os.close(terminal)
-        self.assertEqual(running.wait(60), 0, shown.decode())
-        self.assertNotIn(TOKEN, shown.decode())
-        return shown.decode()
-
     @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
     def test_person_chooses_how_to_log_in(self):
-        for with_app, typed in ((True, "2\n1\n1\ny\n"), (True, f"2\n2\n1\nn\n{EMAIL}\n{TOKEN}\nn\n"), (False, f"2\n1\nn\n{EMAIL}\n{TOKEN}\nn\n")):
+        git, token = ("Authenticate Git", "n\n"), [("Open that page", "n\n"), ("account email:", f"{EMAIL}\n"), ("Paste your API token:", f"{TOKEN}\n")]
+        both, protocol = ("like to log in to?", f"{DOWN}\r"), ("preferred protocol", "\r")
+        for with_app, steps in ((True, [both, ("like to log in?", "\r"), protocol, git]),
+                                (True, [both, ("like to log in?", "paste\r"), protocol, *token, git]),
+                                (False, [both, protocol, *token, git])):
             self.browse_as()
             if not with_app:
                 (self.home / "config/oauth-app.json").unlink()
-            shown = self.talk(typed, "auth", "login")
-            self.assertIn("Logged in to bitbucket.org as " + ("ana" if typed.startswith("2\n1\n1") else EMAIL), shown)
+            shown = self.talk(steps, "auth", "login")
+            self.assertIn("Logged in to bitbucket.org as " + (EMAIL if token[0] in steps else "ana"), shown)
             self.assertEqual("web browser" in shown, with_app)
             self.assertNotIn("Your Jira site", shown)
             self.bb("auth", "logout")
@@ -316,15 +327,31 @@ class Auth(Case):
         self.server.answers["GET", "/jira/rest/api/2/myself"] = {"accountId": "a1", "displayName": "Ana Pop"}
         self.server.answers["GET", "/jira/rest/api/2/project/search"] = {"values": [{"key": "WEB", "name": "Web"}, {"key": "SHOP", "name": "Shop"}]}
         # The first Jira token is wrong, and the email is only typed once.
-        shown = self.talk(f"1\n1\ny\n{EMAIL}\n{TOKEN}\nn\nevil.example\nhttps://acme.atlassian.net/jira\nn\n\nwrong\ny\n\n{TOKEN}\ny\n2\n", "auth", "login")
-        for text in ("Step 1 of 2", "Logged in to bitbucket.org", "Step 2 of 2", "isn't a Jira Cloud address", "read:jira-work", "error validating token", f"Logged in to acme.atlassian.net as {EMAIL}", "Saved SHOP"):
-            self.assertIn(text, shown)
+        shown = self.talk([
+            ("like to log in to?", "\r"), ("Step 1 of 2", ""), ("preferred protocol", "\r"), ("Open that page", "y\n"), ("account email:", f"{EMAIL}\n"),
+            ("Paste your API token:", f"{TOKEN}\n"), ("Authenticate Git", "n\n"), ("Logged in to bitbucket.org", ""), ("Step 2 of 2", ""),
+            ("Your Jira site", "evil.example\n"), ("isn't a Jira Cloud address", ""), ("Your Jira site", "https://acme.atlassian.net/jira\n"),
+            ("read:jira-work", ""), ("Open that page", "n\n"), (f"email: ({EMAIL})", "\n"), ("Paste your API token:", "wrong\n"),
+            ("Jira didn't accept", ""), ("Try again?", "y\n"), (f"email: ({EMAIL})", "\n"), ("Paste your API token:", f"{TOKEN}\n"),
+            (f"Logged in to acme.atlassian.net as {EMAIL}", ""), ("Choose the Jira project", "y\n"), ("Which Jira project", "sho\r"), ("Saved SHOP", ""),
+        ], "auth", "login")
+        self.assertIn("? Which Jira project has this repository's issues? SHOP  Shop\r\n", shown)
         self.assertEqual(opened.read_text(), "https://id.atlassian.com/manage-profile/security/api-tokens")
         hosts = json.loads(self.bb("auth", "status", "--json", "hosts").stdout)["hosts"]
         self.assertEqual({host: found[0]["state"] for host, found in hosts.items()}, {"bitbucket.org": "success", "acme.atlassian.net": "success"})
         self.assertNotIn(TOKEN, self.arguments.read_text())
         # Jira alone, later. The repository has its project by now, so bb doesn't ask.
-        self.assertNotIn("Choose the Jira project", self.talk(f"3\nacme\nn\n{EMAIL}\n{TOKEN}\n", "auth", "login"))
+        self.server.site = False
+        shown = self.talk([("like to log in to?", UP + "\r"), ("Your Jira site", "nowhere\n"), ("no Jira site at nowhere.atlassian.net", "")], "auth", "login", stop=True)
+        self.server.site = True
+        shown = self.talk([("like to log in to?", UP + "\r"), ("Your Jira site", "acme\n"), ("Open that page", "n\n"), ("account email:", f"{EMAIL}\n"), ("Paste your API token:", f"{TOKEN}\n")], "auth", "login")
+        self.assertNotIn("Choose the Jira project", shown)
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_menus_can_be_left_or_numbered(self):
+        self.talk([("like to log in to?", "\x03")], "auth", "login", code=2)
+        self.env["BB_ACCESSIBLE_PROMPTER"] = "1"
+        self.talk([("3. Jira only", ""), ("(1-3)", "3\n"), ("Your Jira site", "")], "auth", "login", stop=True)
 
     def test_browser_login_that_ended(self):
         self.browse_as()
@@ -665,6 +692,27 @@ class Pulls(Work):
         self.assertIn("when its turn comes", self.bb("pr", "merge", "12", "-m").stderr)
         self.answers[path] = (409, {"error": {"message": "Conflicts."}})
         self.assertIn("Conflicts. (HTTP 409)", self.bb("pr", "merge", "12", "-m", code=1).stderr)
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_questions(self):
+        self.answers["POST", f"{PULLS}/12/merge"] = pull(state="MERGED")
+        self.answers["POST", f"{PULLS}/12/approve"] = {}
+        self.answers["PUT", f"{PULLS}/12"] = pull()
+        shown = self.talk([("What merge method", "squ\r"), ("Merge pull request", "y\n")], "pr", "merge", "12")
+        self.assertIn("? What merge method would you like to use? Squash and merge\r\n", shown)
+        self.assertEqual(self.body()["merge_strategy"], "squash")
+        self.talk([("What kind of review", DOWN + "\r"), ("Write a review body?", "\n")], "pr", "review", "12")
+        self.assertEqual(self.last()["path"], f"{PULLS}/12/approve")
+        self.talk([("like to edit?", " \r"), ("Title (Fix the cart)", "New\n")], "pr", "edit", "12")
+        self.assertEqual(self.body()["title"], "New")
+        self.answers["GET", PULLS] = {"values": []}
+        self.answers["POST", PULLS] = (201, pull(13))
+        asked = [("Creating pull request for feature into main", ""), ("Title", "T\n"), ("Edit the description?", "\n")]
+        self.talk([*asked, ("What's next?", f"{DOWN}\r")], "pr", "create", "-H", "feature")
+        self.assertEqual((self.body()["title"], self.body()["draft"]), ("T", True))
+        seen = len(self.server.seen)
+        self.talk([*asked, ("What's next?", f"{UP}\r")], "pr", "create", "-H", "feature", code=2)
+        self.assertNotIn("POST", {s["method"] for s in self.server.seen[seen:]})
 
     def test_merge_deletes_the_local_branch(self):
         self.commit("Start", "main")
@@ -1369,6 +1417,22 @@ class Issues(Jira):
         self.assertNotIn(TOKEN, self.arguments.read_text())
         self.assertIn("bb works with bitbucket.org and with Jira sites", self.bb("auth", "login", "--hostname", "evil.example", code=1).stderr)
 
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_questions(self):
+        self.jira("GET", "issue/SHOP-12/transitions", {"transitions": [way(1, "In Review", "indeterminate"), way(2, "Done", "done")]})
+        shown = self.talk([("like to edit?", ""), ("Status (To Do)", f" {DOWN} \r"), ("Move it to", "rev\r"), ("Title (Cart: it's broken!)", "New\n")], "issue", "edit", "12")
+        self.assertIn("? Move it to In Review\r\n", shown)
+        self.assertEqual((self.sent("PUT", "issue/SHOP-12"), self.body()), ([{"fields": {"summary": "New"}}], {"transition": {"id": "1"}}))
+        self.jira("POST", "issue", (201, {"key": "SHOP-20"}))
+        asked = [("What type", "bug\r"), ("Title", "T\n"), ("Write a description?", "\n")]
+        self.talk([*asked, ("What's next?", UP + "\r")], "issue", "create", code=2)
+        self.assertEqual(self.sent("POST", "issue"), [])
+        self.talk([*asked, ("What's next?", "\r")], "issue", "create")
+        self.assertEqual(self.body()["fields"]["issuetype"], {"name": "Bug"})
+        shown = self.talk([], "issue", "list")
+        self.assertRegex(shown, r"ID +STATUS +PRIORITY +TITLE")
+        self.assertRegex(shown, r"SHOP-12 +To Do +High +Cart")
+
     def test_missing_commands_say_what_to_do(self):
         for command in ("pin", "lock", "transfer"):
             self.assertIn("Instead, ", self.bb("issue", command, "12", code=1).stderr)
@@ -1682,25 +1746,15 @@ class Skill(Case):
 
     @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
     def test_install_asks(self):
-        import pty
         self.git_repo()
         for folder in (".claude", ".config/goose"):
             (self.home / folder).mkdir(parents=True)
-        for typed, wanted in {"\n\n": [".claude/skills", ".config/goose/skills"], "3, 1\n2\n": ["work/.agents/skills", "work/.claude/skills"]}.items():
-            terminal, inside = pty.openpty()
-            os.write(terminal, typed.encode())
-            running = subprocess.Popen([BB, "skill", "install"], env={**self.env, "NO_COLOR": "1"}, cwd=self.repo, stdin=inside, stdout=inside, stderr=inside)
-            os.close(inside)
-            shown = b""
-            try:
-                while more := os.read(terminal, 4096):
-                    shown += more
-            except OSError:
-                pass
-            os.close(terminal)
-            self.assertEqual(running.wait(60), 0, shown.decode())
-            self.assertIn("1. Claude Code (found here)\r\n  2. Goose (found here)\r\n  3. GitHub Copilot\r\n", shown.decode())
-            self.assertEqual(self.copies(), wanted)
+        # Those in use are taken at the start. Space changes one, and Enter alone never installs nothing.
+        for keys, where, wanted in (("\r", "\r", [".claude/skills", ".config/goose/skills"]),
+                                    (f"{DOWN} {DOWN} \r", f"{DOWN}\r", ["work/.agents/skills", "work/.claude/skills"]),
+                                    ("\x1b[D\rcodex \r", "\r", [".agents/skills"])):
+            shown = self.talk([("Which agents do you use?", ""), ("Claude Code (found here)", ""), ("Goose (found here)", ""), ("GitHub Copilot", keys), ("Where should they have it?", where)], "skill", "install")
+            self.assertEqual(self.copies(), wanted, shown)
             for folder in wanted:
                 shutil.rmtree(self.home / folder / "bb")
 

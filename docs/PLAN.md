@@ -71,6 +71,11 @@ Version 2, because it takes plain text and version 3 only takes Atlassian's docu
 `bb auth login` asks for Bitbucket, Jira or both. An Atlassian token with scopes belongs to one product, so both take two tokens.
 `https://NAME.atlassian.net/_edge/tenant_info` answers without a login and says whether a Jira site exists.
 
+## Questions
+
+Menus are drawn in `src/platform/menu.blood`, like gh's: arrows move, typing filters, and space takes one of several.
+With `BB_ACCESSIBLE_PROMPTER`, or on a terminal that can't draw, they are numbered lists. A question with a fixed set of answers is always a menu.
+
 ## Updates and the skill
 
 - `bb update` isn't in gh. It downloads the newest release's own `install.sh` or `install.ps1` and runs it on the folder bb is in, so there is one way to install.
