@@ -1,0 +1,36 @@
+# Every method and path under /rest/agile/1.0 in Jira Software Cloud's API, from https://dac-static.atlassian.com/cloud/jira/software/swagger.v3.json, read on 2026-12-27.
+POST /rest/agile/1.0/backlog/issue
+POST /rest/agile/1.0/backlog/{boardId}/issue
+GET POST /rest/agile/1.0/board
+GET /rest/agile/1.0/board/filter/{filterId}
+DELETE GET /rest/agile/1.0/board/{boardId}
+GET /rest/agile/1.0/board/{boardId}/backlog
+GET /rest/agile/1.0/board/{boardId}/configuration
+GET /rest/agile/1.0/board/{boardId}/epic
+GET /rest/agile/1.0/board/{boardId}/epic/none/issue
+GET /rest/agile/1.0/board/{boardId}/epic/{epicId}/issue
+GET PUT /rest/agile/1.0/board/{boardId}/features
+GET POST /rest/agile/1.0/board/{boardId}/issue
+GET /rest/agile/1.0/board/{boardId}/project
+GET /rest/agile/1.0/board/{boardId}/project/full
+GET /rest/agile/1.0/board/{boardId}/properties
+DELETE GET PUT /rest/agile/1.0/board/{boardId}/properties/{propertyKey}
+GET /rest/agile/1.0/board/{boardId}/quickfilter
+GET /rest/agile/1.0/board/{boardId}/quickfilter/{quickFilterId}
+GET /rest/agile/1.0/board/{boardId}/reports
+GET /rest/agile/1.0/board/{boardId}/sprint
+GET /rest/agile/1.0/board/{boardId}/sprint/{sprintId}/issue
+GET /rest/agile/1.0/board/{boardId}/version
+GET POST /rest/agile/1.0/epic/none/issue
+GET POST /rest/agile/1.0/epic/{epicIdOrKey}
+GET POST /rest/agile/1.0/epic/{epicIdOrKey}/issue
+PUT /rest/agile/1.0/epic/{epicIdOrKey}/rank
+PUT /rest/agile/1.0/issue/rank
+GET /rest/agile/1.0/issue/{issueIdOrKey}
+GET PUT /rest/agile/1.0/issue/{issueIdOrKey}/estimation
+POST /rest/agile/1.0/sprint
+DELETE GET POST PUT /rest/agile/1.0/sprint/{sprintId}
+GET POST /rest/agile/1.0/sprint/{sprintId}/issue
+GET /rest/agile/1.0/sprint/{sprintId}/properties
+DELETE GET PUT /rest/agile/1.0/sprint/{sprintId}/properties/{propertyKey}
+POST /rest/agile/1.0/sprint/{sprintId}/swap

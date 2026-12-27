@@ -1,0 +1,57 @@
+/// Links between issues, of any type the site has.
+namespace bb.jira
+
+/// A link to make: `from` does what `kind` says to `to`.
+pub struct Tie {
+    kind: str
+    other: str
+    /// Whether the other issue is the one that acts: `is blocked by`.
+    is_other_first: bool
+}
+
+/// Reads `TYPE=ISSUE`, where the type is a link's name or either of its wordings:
+/// `relates to=SHOP-3`, `is cloned by=SHOP-4`, `Duplicate=SHOP-5`.
+pub fn Project.read_ties(p: Project, texts: Vec<str>) -> Vec<Tie> needs { bb.System } fails { bb.Stop } {
+    if texts.is_empty() { return [] }
+    let kinds = bb.json.list_at(p.site.call("GET", "issueLinkType", .None)?, "issueLinkTypes")
+    let out: Vec<Tie> = []
+    for text in texts {
+        let (word, other) = bb.text.cut(text, "=")
+        let key = p.issue_key(other ?? fail bb.misuse("a link is TYPE=ISSUE, such as \"relates to=${p.key}-1\", not ${bb.text.quoted(text)}"))?
+        out.push(tie_named(kinds, word.trim(), key) ?? fail bb.stop("${p.site.host} has no link type ${bb.text.quoted(word)}; it has: ${std.text.join([wordings(k) for k in kinds], ", ")}"))
+    }
+    out
+}
+
+priv fn wordings(kind: std.json.Value) -> str {
+    let (outward, inward) = (bb.json.text_at(kind, "outward"), bb.json.text_at(kind, "inward"))
+    if outward == inward { outward } else { "$outward / $inward" }
+}
+
+priv fn tie_named(kinds: Vec<std.json.Value>, word: str, other: str) -> Option<Tie> {
+    for side in ["outward", "inward", "name"] {
+        for kind in kinds {
+            if bb.json.text_at(kind, side).lower() == word.lower() {
+                return .Some(Tie { kind: bb.json.text_at(kind, "name"), other: other.clone(), is_other_first: side == "inward" })
+            }
+        }
+    }
+    .None
+}
+
+pub fn Issue.tie(i: Issue, tie: Tie) needs { bb.System } fails { bb.Stop } {
+    if tie.is_other_first { i.site.link(tie.kind, tie.other, i.key())? } else { i.site.link(tie.kind, i.key(), tie.other)? }
+}
+
+/// What ties this issue to others, in the words Jira shows: `relates to`, and the other issue.
+pub fn Issue.links(i: Issue) -> Vec<(str, Link)> {
+    let out: Vec<(str, Link)> = []
+    for link in bb.json.list_at(i.data, "fields.issuelinks") {
+        for side in ["outward", "inward"] {
+            let other = bb.json.value_at(link, "${side}Issue")
+            if other is .Null { continue }
+            out.push((bb.json.text_at(link, "type.$side"), Link { id: bb.json.text_at(link, "id"), issue: Issue { site: i.site.clone(), data: other } }))
+        }
+    }
+    out
+}

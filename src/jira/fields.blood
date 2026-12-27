@@ -55,10 +55,40 @@ priv fn Issue.field(i: Issue, name: str) -> std.json.Value needs { bb.System } f
         "status" => bb.json.string(i.status()),
         "priority" => text_or_null(i.priority()),
         "dueDate" => text_or_null(i.due_date()),
+        "components" => bb.json.array([bb.json.string(c) for c in i.components()]),
+        "links" => bb.json.array([bb.json.object([("type", bb.json.string(l.0)), ("issue", l.1.issue.brief())]) for l in i.links()]),
+        "attachments" => bb.json.array([bb.json.object([
+            ("id", bb.json.string(a.id)), ("name", bb.json.string(a.name)), ("size", bb.json.number(a.size)), ("type", bb.json.string(a.kind)),
+            ("author", bb.json.string(a.author)), ("createdAt", bb.json.string(bb.text.utc(a.created_at))),
+        ]) for a in i.attachments()]),
+        "transitions" => bb.json.array([bb.json.string(name) for name in i.ways()?.1]),
+        "sprint" => {
+            let sprint = i.in_full()?.sprint()
+            if sprint is .Null { .Null } else { bb.json.object([(key.clone(), bb.json.value_at(sprint, key)) for key in ["id", "name", "state", "startDate", "endDate"]]) }
+        },
+        "team" => text_or_null(i.in_full()?.team()),
+        "customFields" => i.in_full()?.custom_fields(),
         "title" => bb.json.string(i.title()),
         "url" => bb.json.string(i.web_url()),
         _ => bb.json.array([]),
     }
+}
+
+/// The issue with its custom fields, which a list doesn't have.
+priv fn Issue.in_full(i: Issue) -> Issue needs { bb.System } fails { bb.Stop } {
+    if bb.json.value_at(i.data, "schema") is .Null { i.site.load_all(i.key())? } else { i.clone() }
+}
+
+/// Its custom fields that have a value, under the names Jira shows.
+priv fn Issue.custom_fields(i: Issue) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    if bb.json.value_at(i.data, "names") is .Object { keys, values } {
+        for n in 0..keys.len() {
+            let value = bb.json.value_at(i.data, "fields.${keys[n]}")
+            if keys[n].starts_with("customfield_") && !(value is .Null) { out.push((bb.json.text_of(values[n]), value)) }
+        }
+    }
+    bb.json.object(out)
 }
 
 priv fn text_or_null(text: str) -> std.json.Value { if text.is_empty() { .Null } else { bb.json.string(text) } }

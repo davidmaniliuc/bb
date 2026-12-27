@@ -36,11 +36,11 @@ bb pr merge 12 --squash --delete-branch
 Push the branch before `bb pr create`. Pass `--title` and `--body` (or `--fill`): without a terminal bb can't ask.
 `bb pr merge` needs one of `--merge`, `--squash` or `--rebase`. Merging, declining and deleting change things for others, so do them only when asked.
 
-There is no command for comments on a line of the diff. Use the API:
+`--path` and `--line` comment on a line of the diff, and `--old-line` on one that was removed. To read such comments, use the API:
 
 ```sh
+bb pr comment 12 --path src/cart.py --line 42 --body "Off by one"
 bb api repositories/{workspace}/{repo}/pullrequests/12/comments --paginate --jq '.values[] | select(.inline) | {path: .inline.path, line: .inline.to, text: .content.raw}'
-bb api repositories/{workspace}/{repo}/pullrequests/12/comments --raw-field 'content[raw]=Off by one' --raw-field 'inline[path]=src/cart.py' --field 'inline[to]=42'
 ```
 
 ## Pipelines
@@ -75,7 +75,23 @@ bb issue close SHOP-12 --comment "Fixed in #12"
 `--search` looks for words; a JQL query goes in `--jql`. `bb issue list` stays within one project and `bb search issues` covers all of them.
 Moving an issue changes it for the whole team, so do it only when asked.
 
-For the rest of Jira, such as sprints and custom fields, use its API. `bb auth status` shows the site's address:
+```sh
+bb sprint list --json id,name,state
+bb issue list --sprint @current --json id,title,status,sprint,team
+bb issue view SHOP-12 --json transitions,customFields,links,attachments
+bb issue create --title "Pay by card" --body "" --priority High --due-date 2026-12-31 --component Cart --sprint @current --team Checkout --field "Story Points=3" --link "relates to=SHOP-3"
+bb issue edit SHOP-12 --field "Severity=Major" --add-link "is blocked by=SHOP-9"
+bb issue comment SHOP-12 --body "The log" --attach build.log
+bb issue artifact download SHOP-12 --dir files
+bb issue clone SHOP-12 --to KEYS
+bb issue worklog SHOP-12 1h30m --body "Fixed the total"
+```
+
+`--field` takes any field by the name Jira shows, and an empty value clears it. A wrong name or value changes nothing and lists the right ones.
+`transitions` lists the statuses an issue can move to now. Attachments are `bb issue artifact`. `--milestone` is Jira's fix version, not the sprint.
+`git config bb.jira-team NAME` sets the team that new issues of this repository get.
+
+For the rest of Jira, use its API. `bb auth status` shows the site's address:
 
 ```sh
 bb api --hostname NAME.atlassian.net "rest/api/3/issue/SHOP-12?fields=*all"

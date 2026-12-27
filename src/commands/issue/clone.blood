@@ -1,0 +1,77 @@
+namespace bb.commands.issue
+
+/// Fields that belong to the old issue, or that Jira fills in itself.
+priv const OWN_FIELDS: str = "project,issuetype,summary,attachment,issuelinks,parent,reporter"
+
+/// `bb issue clone`: the same issue again, in this project or in another one.
+pub fn clone(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let project = bb.jira.project(call)?
+    let site = project.site.clone()
+    let old = site.load_all(project.issue_key(call.args[0])?)?
+    let home = bb.text.cut(old.key(), "-").0
+    let target = bb.jira.Project { site: site.clone(), key: (call.text("to") ?? home).upper() }
+    let parent = bb.json.text_at(old.data, "fields.parent.key")
+    let is_child = bb.json.text_at(old.data, "fields.issuetype.subtask") == "true"
+    if is_child && target.key != home { fail bb.stop("${old.key()} is a sub-task of $parent, so it can't go to another project; clone $parent instead") }
+    let kind = target.issue_type(.Some(call.text("type") ?? old.kind()), .None)?
+    let form = target.create_fields(kind)?
+    let fields: Vec<(str, std.json.Value)> = [
+        ("project", bb.json.object([("key", bb.json.string(target.key))])),
+        ("summary", bb.json.string(call.text("title") ?? old.title())),
+        ("issuetype", bb.json.object([("name", bb.json.string(kind))])),
+    ]
+    let own = target.field_values(call, form)?
+    let lost: Vec<str> = []
+    if !parent.is_empty() {
+        if target.key == home { fields.push(("parent", bb.json.object([("key", bb.json.string(parent))]))) } else { lost.push("Parent") }
+    }
+    for field in form {
+        if bb.text.comma_list(OWN_FIELDS).contains(field.id) || own.any({ o => o.0 == field.id }) { continue }
+        match field.copied(old) {
+            .Whole(value) => fields.push((field.id.clone(), value.clone())),
+            .Part(value) => {
+                fields.push((field.id.clone(), value.clone()))
+                lost.push(field.name.clone())
+            },
+            .Lost => lost.push(field.name.clone()),
+            .Empty => {},
+        }
+    }
+    for field in own { fields.push(field.clone()) }
+    let ties = if call.on("no-link") { [] } else { cloner(target, old)? }
+    let made = bb.jira.Issue { site: site.clone(), data: site.call("POST", "issue", .Some(bb.json.object([("fields", bb.json.object(fields))])))? }
+    // The issue exists now, so its address comes out even if something after this fails.
+    bb.platform.print("${made.web_url()}\n")?
+    if !lost.is_empty() { bb.platform.warn("${target.key} doesn't take these as they were: ${std.text.join(lost, ", ")}") }
+    for tie in ties { made.tie(tie)? }
+    if !call.on("no-attachments") { copy_files(old, made)? }
+}
+
+/// The link that Jira's own Clone makes. A site can be without it.
+priv fn cloner(project: bb.jira.Project, old: bb.jira.Issue) -> Vec<bb.jira.Tie> needs { bb.System } fails { bb.Stop } {
+    project.read_ties(["Cloners=${old.key()}"]) catch {
+        _ => {
+            bb.platform.warn("${project.site.host} has no \"Cloners\" link, so the two issues won't be linked")
+            []
+        },
+    }
+}
+
+priv fn copy_files(old: bb.jira.Issue, made: bb.jira.Issue) needs { bb.System } fails { bb.Stop } {
+    let files = old.attachments()
+    if files.is_empty() { return }
+    let folder = std.r#test.TempDir.with_prefix("bb-clone") catch { e => fail bb.io_stop(e) }
+    let copied: Result<(), bb.Stop> = try copy_through(old, made, files, folder.path())
+    std.r#test.TempDir.close(move folder) catch { _ => {} }
+    if copied is .Err(stop) { fail stop.clone() }
+}
+
+priv fn copy_through(old: bb.jira.Issue, made: bb.jira.Issue, files: Vec<bb.jira.Attachment>, folder: str) needs { bb.System } fails { bb.Stop } {
+    let paths: Vec<str> = []
+    for file in files {
+        // Two files of an issue can share a name, so each gets a folder.
+        paths.push(bb.platform.save(old.download(file)?.view_of(), "${std.path.join(folder, file.id)}/", file.file_name(), false)?)
+    }
+    let _ = made.attach(paths)?
+}

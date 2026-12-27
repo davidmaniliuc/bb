@@ -14,7 +14,7 @@ pub fn check_comment_flags(call: bb.cli.Call) needs { std.sys.Env, std.sys.Fs, s
     if is_deleting && ways > 0 { fail bb.misuse("should not provide comment body when using `--delete-last`") }
     if is_deleting && !call.on("yes") && !bb.platform.can_prompt() { fail bb.misuse("should provide `--yes` to confirm deletion in non-interactive mode") }
     if ways > 1 { fail bb.misuse("specify only one of `--body`, `--body-file`, `--editor`, or `--web`") }
-    if ways == 0 && !is_deleting && !bb.platform.can_prompt() { fail bb.misuse("flags required when not running interactively") }
+    if ways == 0 && !is_deleting && !call.given("attach") && !bb.platform.can_prompt() { fail bb.misuse("flags required when not running interactively") }
 }
 
 pub fn confirm_deletion(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {

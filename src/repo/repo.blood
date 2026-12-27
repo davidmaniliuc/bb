@@ -45,7 +45,7 @@ pub fn repo_of_url(url: str) -> Option<Repo> {
     let place = path ?? return .None
     let (user, rest) = bb.text.cut(host_part, "@")
     let (host, _port) = bb.text.cut(rest ?? user, ":")
-    if !(host.lower() is "bitbucket.org" | "www.bitbucket.org" | "altssh.bitbucket.org") { return .None }
+    if !(host.lower() is "bitbucket.org" | "www.bitbucket.org" | "ssh.bitbucket.org" | "altssh.bitbucket.org") { return .None }
     let words: Vec<str> = []
     for word in place.split("/") {
         if !word.is_empty() { words.push(word.clone()) }

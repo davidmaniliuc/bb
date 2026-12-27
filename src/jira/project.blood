@@ -132,6 +132,11 @@ pub fn Site.load(s: Site, key: str) -> Issue needs { bb.System } fails { bb.Stop
     Issue { site: s.clone(), data: s.call("GET", "issue/${bb.api.escaped(key)}?fields=$FIELDS", .None)? }
 }
 
+/// The issue with every field, and what each custom field is.
+pub fn Site.load_all(s: Site, key: str) -> Issue needs { bb.System } fails { bb.Stop } {
+    Issue { site: s.clone(), data: s.call("GET", "issue/${bb.api.escaped(key)}?fields=*all&expand=names,schema", .None)? }
+}
+
 /// Lets a person pick the type of a new issue.
 pub fn Project.ask_type(p: Project) -> str needs { bb.System } fails { bb.Stop } {
     let all = bb.json.list_at(p.site.call("GET", "issue/createmeta/${bb.api.escaped(p.key)}/issuetypes?maxResults=200", .None)?, "issueTypes")

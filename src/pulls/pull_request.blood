@@ -110,6 +110,13 @@ pub fn PullRequest.comment(p: PullRequest, text: str) -> str needs { bb.System }
     comment_url(p, bb.api.call("POST", "${p.api_path()}/comments", .Some(comment_body(text)))?)
 }
 
+/// A comment on a line or a file of the diff, or on the whole pull request without a `place`.
+pub fn PullRequest.comment_at(p: PullRequest, text: str, place: Option<std.json.Value>) -> str needs { bb.System } fails { bb.Stop } {
+    let .Some(inline) = place else { return p.comment(text)? }
+    let body = bb.json.object([("content", bb.json.object([("raw", bb.json.string(text))])), ("inline", inline.clone())])
+    comment_url(p, bb.api.call("POST", "${p.api_path()}/comments", .Some(body))?)
+}
+
 pub fn comment_body(text: str) -> std.json.Value {
     bb.json.object([("content", bb.json.object([("raw", bb.json.string(text))]))])
 }

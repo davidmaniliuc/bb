@@ -6,7 +6,7 @@ priv fn name_of(url: str) -> str {
 
 test "every address Bitbucket hands out is recognised" {
     for url in [
-        "git@bitbucket.org:acme/shop.git", "ssh://git@bitbucket.org/acme/shop.git", "ssh://git@altssh.bitbucket.org:443/acme/shop.git",
+        "git@bitbucket.org:acme/shop.git", "ssh://git@bitbucket.org/acme/shop.git", "git@ssh.bitbucket.org:acme/shop.git", "ssh://git@altssh.bitbucket.org:443/acme/shop.git",
         "https://ana@bitbucket.org/acme/shop.git", "https://bitbucket.org/acme/shop", "https://Bitbucket.org/acme/shop/pull-requests/7",
     ] {
         assert name_of(url) == "acme/shop"

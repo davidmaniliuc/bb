@@ -1,0 +1,36 @@
+namespace bb.commands.issue
+
+/// `bb issue worklog`: the time people spent, or an entry for more of it.
+pub fn worklog(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() || call.args.len() > 2 { fail bb.stop("accepts 1 or 2 arg(s), received ${call.args.len()}") }
+    if call.args.len() == 1 && call.given("body") { fail bb.misuse("`--body` goes with a time to log, such as 1h30m") }
+    let project = bb.jira.project(call)?
+    let issue = project.site.load(project.issue_key(call.args[0])?)?
+    if call.args.len() == 2 {
+        let entry: Vec<(str, std.json.Value)> = [("timeSpent", bb.json.string(spaced(call.args[1])))]
+        if call.text("body") is .Some(text) { entry.push(("comment", bb.json.string(text))) }
+        let made = issue.site.call("POST", "${issue.path()}/worklog", .Some(bb.json.object(entry)))?
+        return bb.platform.done("Logged ${bb.json.text_at(made, "timeSpent")} on ${issue.label()}")
+    }
+    let table = bb.output.Table { headers: ["time", "by", "started", "comment"] }
+    for entry in bb.json.list_at(issue.site.call("GET", "${issue.path()}/worklog?maxResults=5000", .None)?, "worklogs") {
+        table.rows.push([bb.output.plain(bb.json.text_at(entry, "timeSpent")), bb.output.plain(bb.json.text_at(entry, "author.displayName")),
+            bb.output.time_cell(bb.jira.read_time(bb.json.text_at(entry, "started"))), bb.output.plain(bb.text.one_line(bb.json.text_at(entry, "comment")))])
+    }
+    if table.rows.is_empty() { return bb.platform.nothing("no time is logged on ${issue.key()}") }
+    bb.output.print_table(table)?
+}
+
+/// `1h30m` as Jira writes it, `1h 30m`.
+priv fn spaced(time: str) -> str {
+    let out = ""
+    for i in 0..time.len() {
+        if i > 0 && time.byte(i) >= '0' && time.byte(i) <= '9' && time.byte(i - 1) is 'w' | 'd' | 'h' | 'm' { out.push(" ") }
+        let end = i + 1
+        if time.is_char_boundary(i) {
+            while !time.is_char_boundary(end) { end += 1 }
+            out.push(time[i..end])
+        }
+    }
+    out
+}

@@ -5,7 +5,7 @@ pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
     if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
     // A status or a query says for itself whether finished issues count.
-    let state = call.text("state") ?? if call.given("jql") || call.given("status") { "all" } else { "open" }
+    let state = call.text("state") ?? if call.given("jql") || call.given("status") || call.given("sprint") { "all" } else { "open" }
     if !(state is "open" | "closed" | "all") { fail bb.misuse("invalid argument ${bb.text.quoted(state)} for \"-s, --state\" flag: valid values are {open|closed|all}") }
     let wanted = bb.output.json_wanted(command, call)?
     let project = bb.jira.project(call)?
@@ -17,6 +17,7 @@ pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     if call.text("milestone") is .Some(name) { conditions.push("fixVersion = ${quoted(name)}") }
     if call.text("type") is .Some(name) { conditions.push("issuetype = ${quoted(name)}") }
     if call.text("search") is .Some(words) { conditions.push("text ~ ${quoted(words)}") }
+    if call.text("sprint") is .Some(name) { conditions.push(project.sprint_condition(name)) }
     let (own, order) = bb.jira.own_conditions(call)
     for condition in own { conditions.push(condition.clone()) }
     if order.is_empty() { order = "ORDER BY created DESC" }

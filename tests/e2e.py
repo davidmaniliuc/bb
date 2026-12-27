@@ -43,7 +43,7 @@ def known(file, before=""):
             yield methods.split(), re.compile(f"^{before}{shape}/?$")
 
 
-KNOWN = [*known("bitbucket_paths.txt"), *known("jira_paths.txt", "/jira"), *known("jira_paths.txt", GATEWAY), (["GET"], re.compile("^/jira/_edge/tenant_info$")),
+KNOWN = [*known("bitbucket_paths.txt"), *known("jira_paths.txt", "/jira"), *known("jira_paths.txt", GATEWAY), *known("jira_software_paths.txt", "/jira"), (["GET"], re.compile("^/jira/_edge/tenant_info$")),
          (["POST"], re.compile("^/site/oauth2/access_token$"))]
 APP = {"key": "appkey", "secret": "appsecret"}
 
@@ -589,6 +589,14 @@ class Pulls(Work):
         self.answers["GET", PULLS] = {"values": []}
         self.assertEqual(self.bb("pr", "view", "nope", code=1).stderr, 'no pull requests found for branch "nope"\n')
 
+    def test_comment_on_a_line(self):
+        self.answers["POST", f"{PULLS}/12/comments"] = (201, {"id": 9})
+        self.bb("pr", "comment", "12", "-b", "Off by one", "--path", "src/a.py", "--line", "42")
+        self.assertEqual(self.body(), {"content": {"raw": "Off by one"}, "inline": {"path": "src/a.py", "to": 42}})
+        self.bb("pr", "comment", "12", "-b", "Why?", "--path", "src/a.py", "--old-line", "7")
+        self.assertEqual(self.body()["inline"], {"path": "src/a.py", "from": 7})
+        self.assertIn("need `--path`", self.bb("pr", "comment", "12", "-b", "x", "--line", "4", code=1).stderr)
+
     def quiet_pull(self):
         for path in ("commits", "comments", "statuses"):
             self.answers["GET", f"{PULLS}/12/{path}"] = {"values": []}
@@ -673,6 +681,8 @@ class Pulls(Work):
                                        "destination": {"branch": {"name": "main"}}, "draft": True, "reviewers": [{"uuid": "{bo}"}, {"uuid": "{ana}"}]})
         self.bb("pr", "create", "-t", "T", "-b", "", "-H", "bo:feature", "-B", "dev")
         self.assertEqual(self.body()["source"], {"branch": {"name": "feature"}, "repository": {"full_name": "bo/shop"}})
+        self.bb("pr", "create", "-t", "T", "-b", "", "-H", "feature", "--close-source-branch")
+        self.assertIs(self.body()["close_source_branch"], True)
         self.assertIn("isn't a member of acme", self.bb("pr", "create", "-t", "T", "-b", "", "-H", "x", "-r", "zed", code=1).stderr)
         self.assertIn("must provide `--title`", self.bb("pr", "create", code=1).stderr)
         self.assertIn("same as base branch", self.bb("pr", "create", "-t", "T", "-b", "", "-H", "main", code=1).stderr)
@@ -1227,7 +1237,7 @@ def issue(number=12, status="new", **fields):
         "priority": {"name": "High"}, "duedate": "2026-12-31",
         "created": "2026-03-10T14:00:00.000+0200", "updated": "2026-03-11T12:00:00.000+0000", "fixVersions": [{"name": "1.0"}],
         "issuetype": {"id": "3", "name": "Task", "hierarchyLevel": 0}, "parent": {"key": "SHOP-1", "fields": {"summary": "Epic", "status": {"statusCategory": {"key": "new"}}}},
-        "issuelinks": [{"id": "77", "type": {"name": "Blocks"}, "inwardIssue": {"key": "SHOP-3", "fields": {"summary": "First", "status": {"statusCategory": {"key": "done"}}}}}],
+        "issuelinks": [{"id": "77", "type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}, "inwardIssue": {"key": "SHOP-3", "fields": {"summary": "First", "status": {"statusCategory": {"key": "done"}}}}}],
         **fields}}
 
 
@@ -1332,7 +1342,7 @@ class Issues(Jira):
         shown = self.bb("issue", "view", "12").stdout
         self.assertEqual(shown, "title:\tCart: it's broken!\nstate:\tOPEN\nauthor:\tAna Pop\nlabels:\tbug, ui\ncomments:\t2\nassignees:\tBo Li\nprojects:\t\n"
                          "milestone:\t1.0\nissue-type:\tTask\nparent:\tSHOP-1\nsub-issues:\tSHOP-12\nsub-issues-completed:\t0/1\nblocked-by:\tSHOP-3\nblocking:\t\n"
-                         "status:\tTo Do\npriority:\tHigh\ndue:\t2026-12-31\n"
+                         "status:\tTo Do\npriority:\tHigh\ndue:\t2026-12-31\nsprint:\t\nteam:\t\ncomponents:\t\nlinks:\tis blocked by SHOP-3\nattachments:\t\n"
                          "number:\tSHOP-12\n--\nSteps\n# one\n")
         for name in ("#12", "shop-12", "https://acme.atlassian.net/browse/SHOP-12"):
             self.assertEqual(self.bb("issue", "view", name).stdout, shown, name)
@@ -1469,6 +1479,157 @@ class Issues(Jira):
     def test_missing_commands_say_what_to_do(self):
         for command in ("pin", "lock", "transfer"):
             self.assertIn("Instead, ", self.bb("issue", command, "12", code=1).stderr)
+
+
+def field(name, kind, custom="", items=None, allowed=None):
+    out = {"name": name, "schema": {"type": kind}}
+    if custom:
+        out["schema"]["custom"] = custom
+    if items:
+        out["schema"]["items"] = items
+    if allowed:
+        out["allowedValues"] = allowed
+    return out
+
+
+FORM = {
+    "summary": field("Summary", "string"), "description": field("Description", "string"), "duedate": field("Due date", "date"),
+    "priority": field("Priority", "priority", allowed=[{"id": "1", "name": "High"}, {"id": "2", "name": "Low"}]),
+    "components": field("Components", "array", items="component", allowed=[{"id": "7", "name": "Cart"}, {"id": "8", "name": "Pay, later"}]),
+    "labels": field("Labels", "array", items="string"), "timetracking": field("Time tracking", "timetracking"),
+    "customfield_10001": field("Team", "team", "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team"),
+    "customfield_10016": field("Story Points", "number", "com.atlassian.jira.plugin.system.customfieldtypes:float"),
+    "customfield_10019": field("Rank", "any", "com.pyxis.greenhopper.jira:gh-lexo-rank"),
+    "customfield_10020": field("Sprint", "array", "com.pyxis.greenhopper.jira:gh-sprint", items="json"),
+    "customfield_10030": field("Reviewer", "user", "com.atlassian.jira.plugin.system.customfieldtypes:userpicker"),
+    "customfield_10031": field("Severity", "option", "com.atlassian.jira.plugin.system.customfieldtypes:select", allowed=[{"id": "31", "value": "Major"}]),
+}
+TEAM = "36885b3c-1bf0-4f85-a357-c5b858c31de4"
+FILE = {"id": "501", "filename": "log.txt", "size": 3, "mimeType": "text/plain", "author": person("Bo Li", "b1"), "created": "2026-03-10T12:00:00.000+0000"}
+
+
+class Workflow(Jira):
+    """Sprints, teams, fields, links and files of issues."""
+
+    def setUp(self):
+        super().setUp()
+        self.jira("GET", "issue/createmeta/SHOP/issuetypes", {"issueTypes": [{"id": "10", "name": "Task", "hierarchyLevel": 0}]})
+        self.jira("GET", "issue/createmeta/SHOP/issuetypes/10", {"total": len(FORM), "fields": [{"fieldId": k, **v} for k, v in FORM.items()]})
+        self.jira("GET", "issue/SHOP-12/editmeta", {"fields": FORM})
+        self.jira("POST", "issue", (201, {"key": "SHOP-20"}))
+        self.jira("GET", "user/search", [person("Bo Li", "b1")])
+        self.jira("GET", "issueLinkType", {"issueLinkTypes": [
+            {"name": "Relates", "inward": "relates to", "outward": "relates to"}, {"name": "Cloners", "inward": "is cloned by", "outward": "clones"}]})
+        self.agile("board", {"isLast": True, "values": [{"id": 1, "name": "Shop", "type": "scrum"}, {"id": 2, "name": "Ops", "type": "kanban"}, {"id": 3, "name": "Team", "type": "simple"}]})
+        self.sprints = [{"id": 41, "name": "Sprint 4", "state": "active", "endDate": "2026-04-01T10:00:00.000Z"}, {"id": 42, "name": "Sprint 5", "state": "future"}]
+        self.agile("board/1/sprint", lambda seen: {"isLast": True, "values": [s for s in self.sprints if s["state"] in seen["query"]["state"][0]]})
+        self.agile("board/3/sprint", (400, {"errorMessages": ["The board does not support sprints"]}))
+        self.jira("POST", "search/jql", {"issues": [{"fields": {"customfield_10001": {"id": TEAM, "name": "Checkout"}}}]})
+
+    def agile(self, path, answer):
+        self.answers["GET", f"/jira/rest/agile/1.0/{path}"] = answer
+
+    def test_fields(self):
+        self.bb("issue", "create", "-t", "T", "-b", "", "--priority", "low", "--due-date", "2026-04-02", "--component", "Pay, later", "--sprint", "@current", "--team", "checkout",
+                "--field", "story points=3.5", "--field", "Reviewer=bo", "--field", "Severity=major", "--field", "Time tracking=2h")
+        got = self.sent("POST", "issue")[0]["fields"]
+        self.assertEqual({k: got[k] for k in got if k not in ("project", "summary", "issuetype")}, {
+            "priority": {"id": "2"}, "duedate": "2026-04-02", "components": [{"id": "8"}], "customfield_10020": 41, "customfield_10001": TEAM,
+            "customfield_10016": 3.5, "customfield_10030": {"accountId": "b1"}, "customfield_10031": {"id": "31"}, "timetracking": {"originalEstimate": "2h"}})
+        self.bb("issue", "edit", "12", "--due-date", "", "--sprint", "sprint 5", "--component", "")
+        self.assertEqual(self.body(), {"fields": {"duedate": None, "customfield_10020": 42, "components": []}})
+        seen = len(self.server.seen)
+        for words, said in ((["--priority", "Huge"], "it takes: High, Low"), (["--field", "Nope=1"], "it has: Summary, Description"), (["--sprint", "x"], "it has: Sprint 4 (41), Sprint 5 (42)"),
+                            (["--team", "x"], "bb found: Checkout"), (["--field", "Story Points=many"], "takes a number"), (["--field", "x"], "NAME=VALUE")):
+            self.assertIn(said, self.bb("issue", "edit", "12", "-t", "U", *words, code=1).stderr)
+        self.assertNotIn("PUT", {s["method"] for s in self.server.seen[seen:]})
+
+    def test_usual_team(self):
+        self.git("config", "bb.jira-team", "Checkout")
+        self.bb("issue", "create", "-t", "T", "-b", "")
+        self.assertEqual(self.sent("POST", "issue")[0]["fields"]["customfield_10001"], TEAM)
+
+    def test_sprints(self):
+        self.assertEqual(self.bb("sprint", "list").stdout, "41\tSprint 4\tactive\tShop\t2026-04-01\n42\tSprint 5\tfuture\tShop\t\n")
+        self.assertEqual(json.loads(self.bb("sprint", "list", "-s", "active", "--json", "id,name").stdout), [{"id": 41, "name": "Sprint 4"}])
+        self.jira("POST", "search/jql", {"issues": []})
+        for name, condition in (("@current", "sprint IN openSprints()"), ("Sprint 5", 'sprint = "Sprint 5"'), ("42", "sprint = 42")):
+            self.bb("issue", "list", "--sprint", name)
+            self.assertIn(condition, self.body()["jql"])
+
+    def test_links(self):
+        self.bb("issue", "create", "-t", "T", "-b", "", "--link", "relates to=3", "--link", "is cloned by=SHOP-4")
+        self.assertEqual([(l["type"]["name"], l["inwardIssue"]["key"], l["outwardIssue"]["key"]) for l in self.sent("POST", "issueLink")], [("Relates", "SHOP-20", "SHOP-3"), ("Cloners", "SHOP-4", "SHOP-20")])
+        self.assertIn("it has: relates to, clones / is cloned by", self.bb("issue", "edit", "12", "--add-link", "eats=3", code=1).stderr)
+        self.jira("DELETE", "issueLink/77", (204, None))
+        self.bb("issue", "edit", "12", "--remove-link", "3")
+        self.assertEqual(self.last()["method"], "DELETE")
+        self.assertIn("has no link to SHOP-9", self.bb("issue", "edit", "12", "--remove-link", "9", code=1).stderr)
+
+    def test_files(self):
+        odd = self.repo / "a;b,c.txt"
+        odd.write_text("hey")
+        self.jira("POST", "issue/SHOP-12/attachments", (200, [{**FILE, "filename": "shot.png", "mimeType": "image/png"}]))
+        self.jira("POST", "issue/SHOP-12/comment", (201, {"id": "9"}))
+        self.bb("issue", "comment", "12", "--attach", "a;b,c.txt#A log", "-b", "See")
+        upload = self.server.seen[-2]
+        self.assertEqual((upload["headers"]["X-Atlassian-Token"], self.body()), ("no-check", {"body": "See\n\n!shot.png|thumbnail!"}))
+        self.assertRegex(upload["body"], r'name="file"; filename="a;b,c.txt"[\s\S]*\r\n\r\nhey\r\n')
+        seen = len(self.server.seen)
+        self.assertIn("there is no file", self.bb("issue", "create", "-t", "T", "-b", "", "--attach", "nope", code=1).stderr)
+        self.assertNotIn("POST", {s["method"] for s in self.server.seen[seen:]})
+
+        self.jira("GET", "issue/SHOP-12", issue(attachment=[FILE, {**FILE, "id": "502", "filename": "..\\..\\x/../evil.txt"}]))
+        for n in ("501", "502"):
+            self.jira("GET", f"attachment/content/{n}", (200, b"abc", "text/plain"))
+        self.assertEqual(self.bb("issue", "artifact", "list", "12").stdout.splitlines()[0], "501\tlog.txt\t3 B\ttext/plain\tBo Li\t2026-03-10T12:00:00Z")
+        self.bb("issue", "artifact", "download", "12", "-D", "got")
+        self.assertEqual({p.name: p.read_text() for p in (self.repo / "got").iterdir()}, {"log.txt": "abc", "evil.txt": "abc"})
+        self.assertEqual(self.bb("issue", "artifact", "download", "12", "log.txt", "-O", "-").stdout, "abc")
+        self.assertIn("already exists", self.bb("issue", "artifact", "download", "12", "log.txt", "-D", "got", code=1).stderr)
+        self.assertEqual(self.bb("issue", "artifact", "download", "12", "log.txt", "-D", "got", "--skip-existing").stdout, "")
+        self.jira("DELETE", "attachment/501", (204, None))
+        self.bb("issue", "artifact", "delete", "12", "501", "--yes")
+        self.assertEqual(self.last()["method"], "DELETE")
+
+    def full(self, **fields):
+        custom = {"customfield_10001": {"id": TEAM, "name": "Checkout"}, "customfield_10016": 5.0, "customfield_10019": "0|i0:", "customfield_10020": [{"id": 40, "name": "Sprint 3", "state": "closed"}, self.sprints[0]],
+                  "customfield_10031": {"id": "99", "value": "Major"}, "customfield_10030": person("Bo Li", "b1"), "components": [{"id": "1", "name": "Cart"}, {"id": "2", "name": "Gone"}]}
+        return {**issue(**{**custom, **fields}), "schema": {k: v["schema"] for k, v in FORM.items()}, "names": {k: v["name"] for k, v in FORM.items()}}
+
+    def test_what_a_view_shows(self):
+        self.jira("GET", "issue/SHOP-12", self.full(attachment=[FILE]))
+        self.jira("GET", "issue/SHOP-12/transitions", {"transitions": [way(1, "In Review", "indeterminate"), way(2, "Done", "done")]})
+        self.assertIn("\nsprint:\tSprint 4\nteam:\tCheckout\ncomponents:\tCart, Gone\nlinks:\tis blocked by SHOP-3\nattachments:\tlog.txt\n", self.bb("issue", "view", "12").stdout)
+        got = json.loads(self.bb("issue", "view", "12", "--json", "sprint,team,links,attachments,transitions,customFields").stdout)
+        self.assertEqual((got["sprint"]["name"], got["team"], got["transitions"], got["customFields"]["Story Points"]), ("Sprint 4", "Checkout", ["In Review", "Done"], 5.0))
+        self.assertEqual((got["links"][0]["type"], got["links"][0]["issue"]["id"], got["attachments"][0]["name"]), ("is blocked by", "SHOP-3", "log.txt"))
+
+    def test_clone(self):
+        self.jira("GET", "issue/SHOP-12", self.full(attachment=[FILE], parent=None))
+        self.jira("GET", "attachment/content/501", (200, b"abc", "text/plain"))
+        self.jira("POST", "issue/SHOP-20/attachments", (200, [FILE]))
+        self.jira("GET", "issue/createmeta/KEYS/issuetypes", {"issueTypes": [{"id": "10", "name": "Task", "hierarchyLevel": 0}]})
+        self.jira("GET", "issue/createmeta/KEYS/issuetypes/10", {"total": len(FORM), "fields": [{"fieldId": k, **v} for k, v in FORM.items()]})
+        done = self.bb("issue", "clone", "12", "--to", "keys", "--due-date", "2027-01-01")
+        self.assertEqual(done.stdout, "https://acme.atlassian.net/browse/SHOP-20\n")
+        self.assertIn("KEYS doesn't take these as they were: Components", done.stderr)
+        self.assertEqual(self.sent("POST", "issue")[0]["fields"], {
+            "project": {"key": "KEYS"}, "summary": "Cart: it's broken!", "issuetype": {"name": "Task"}, "description": "Steps\n# one", "priority": {"id": "1"}, "components": [{"id": "7"}], "labels": ["bug", "ui"],
+            "customfield_10001": TEAM, "customfield_10016": 5.0, "customfield_10020": 41, "customfield_10030": {"accountId": "b1"}, "customfield_10031": {"id": "31"}, "duedate": "2027-01-01"})
+        self.assertEqual(self.sent("POST", "issueLink"), [{"type": {"name": "Cloners"}, "inwardIssue": {"key": "SHOP-20"}, "outwardIssue": {"key": "SHOP-12"}}])
+        self.assertRegex(self.last()["body"], r'filename="log.txt"[\s\S]*\r\n\r\nabc\r\n')
+
+    def test_worklog_and_watchers(self):
+        self.jira("POST", "issue/SHOP-12/worklog", (201, {"timeSpent": "1h 30m"}))
+        self.assertIn("Logged 1h 30m on SHOP-12", self.bb("issue", "worklog", "12", "1h30m", "-b", "Fixing").stderr)
+        self.assertEqual(self.body(), {"timeSpent": "1h 30m", "comment": "Fixing"})
+        self.jira("GET", "issue/SHOP-12/worklog", {"worklogs": [{"timeSpent": "2h", "author": person("Bo Li", "b1"), "started": "2026-03-10T12:00:00.000+0000", "comment": "x"}]})
+        self.assertEqual(self.bb("issue", "worklog", "12").stdout, "2h\tBo Li\t2026-03-10T12:00:00Z\tx\n")
+        self.jira("POST", "issue/SHOP-12/watchers", (204, None))
+        self.jira("DELETE", "issue/SHOP-12/watchers", (204, None))
+        self.bb("issue", "edit", "12", "--add-watcher", "bo", "--remove-watcher", "@me")
+        self.assertEqual((self.server.seen[-2]["body"], self.last()["query"]), ('"b1"', {"accountId": ["a1"]}))
 
 
 class Search(Jira):
@@ -1852,7 +2013,7 @@ class Skill(Case):
         self.assertGreater(len(lines), 20)
         for line in lines:
             words = shlex.split(line)
-            command = words[1:3] if words[1] not in ("api", "status") else words[1:2]
+            command = words[1:2] if words[1] in ("api", "status") else words[1:4] if words[2] == "artifact" else words[1:3]
             shown = self.bb(*command, "--help").stdout
             self.assertNotIn("NOT AVAILABLE", shown, line)
             works = shown.split("UNAVAILABLE FLAGS")[0]

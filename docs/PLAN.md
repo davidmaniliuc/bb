@@ -64,7 +64,12 @@ Version 2, because it takes plain text and version 3 only takes Atlassian's docu
 
 - A token without scopes works at the site. One with scopes works only at `https://api.atlassian.com/ex/jira/{cloudId}`. `connect` in `src/jira/site.blood` tries both.
 - Closing an issue means following its workflow, so `Issue.close` picks among the steps the workflow offers.
-- Still to confirm against a real site: both kinds of token, and the direction of `Blocks` links.
+- Fields are found by the name Jira shows, in the form of the project and type (`createmeta`) or of the issue (`editmeta`): `src/jira/screen.blood`.
+- Sprints are in another API, `rest/agile/1.0`, whose paths are in `tests/jira_software_paths.txt`. A token with scopes needs three more for it.
+- Jira's API can't look up a team by name, so bb reads the teams of the 100 issues that changed last.
+- `bb issue artifact` is gh's name for attachments. `bb issue clone` copies what the new form takes, and names what it couldn't.
+- Moving an issue to another project isn't in version 2 of the API, so `issue transfer` points to `issue clone --to`.
+- Still to confirm against a real site: both kinds of token, the direction of `Blocks` and `Cloners` links, and setting a team.
 
 ## Logging in
 

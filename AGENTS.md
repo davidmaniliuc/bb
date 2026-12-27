@@ -35,6 +35,7 @@ A module uses only those below it in this list.
   A flag outside that row is refused with a reason, never ignored.
 - `skills/bb/SKILL.md` teaches agents to use bb. Update it when a command starts working or changes; a test checks its commands and flags. Then run `tools/gen_skill.py`, which copies it into bb for `bb skill install`.
 - `install.sh` and `install.ps1` install a release, and `bb update` runs the one of the newest release. CI makes the same archives on every push (`tools/package.py`) and tries both scripts on them.
+- `tests/*_paths.txt` list the paths of the API specs.
 - `tests/e2e.py` runs the built `bb` against a stand-in for Bitbucket and Jira that refuses any path missing from their API specs.
 
 ## Rules

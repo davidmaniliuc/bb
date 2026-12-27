@@ -1,0 +1,70 @@
+/// Files on issues.
+namespace bb.jira
+
+pub struct Attachment {
+    id: str
+    name: str
+    size: u64
+    kind: str
+    author: str
+    created_at: str
+}
+
+pub fn Issue.attachments(i: Issue) -> Vec<Attachment> {
+    [Attachment {
+        id: bb.json.text_at(a, "id"),
+        name: bb.json.text_at(a, "filename"),
+        size: std.num.parse_u64(bb.json.text_at(a, "size")) ?? 0,
+        kind: bb.json.text_at(a, "mimeType"),
+        author: bb.json.text_at(a, "author.displayName"),
+        created_at: read_time(bb.json.text_at(a, "created")),
+    } for a in bb.json.list_at(i.data, "fields.attachment")]
+}
+
+/// The name to save it under. The name comes from whoever attached the file, so it can't choose a folder.
+pub fn Attachment.file_name(a: Attachment) -> str {
+    let parts = a.name.replace("\\", "/").replace(":", "_").split("/")
+    let last = parts[parts.len() - 1].trim()
+    if last is "" | "." | ".." { "attachment-${a.id}" } else { last }
+}
+
+/// How a comment shows it: a picture in place, anything else as a link.
+pub fn Attachment.markup(a: Attachment) -> str {
+    if a.kind.starts_with("image/") { "!${a.name}|thumbnail!" } else { "[^${a.name}]" }
+}
+
+/// The files that `--attach FILE[#TEXT]` names. Checked before anything is made on Jira.
+pub fn files_to_attach(names: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { bb.Stop } {
+    let out: Vec<str> = []
+    for name in names {
+        let path = name.clone()
+        // gh lets a description follow the name; Jira has no place for one.
+        if !(std.sys.Fs.exists(path) ?? false) {
+            let parts = name.split("#")
+            if parts.len() > 1 { path = std.text.join(parts.slice(0, parts.len() - 1), "#") }
+        }
+        if !(std.sys.Fs.exists(path) ?? false) { fail bb.stop("there is no file ${bb.text.quoted(path)} to attach") }
+        out.push(path)
+    }
+    out
+}
+
+pub fn Issue.attach(i: Issue, files: Vec<str>) -> Vec<Attachment> needs { bb.System } fails { bb.Stop } {
+    if files.is_empty() { return [] }
+    let request = bb.api.Request {
+        method: "POST",
+        url: i.site.url("${i.path()}/attachments")?,
+        // Jira refuses an upload without it, to stop other websites from sending one.
+        headers: ["X-Atlassian-Token: no-check", "Accept: application/json"],
+        body: .Files { paths: files.clone() },
+    }
+    let made = i.site.checked(bb.api.send(request, i.site.who)?, "${i.path()}/attachments")?
+    Issue { site: i.site.clone(), data: bb.json.object([("fields", bb.json.object([("attachment", made)]))]) }.attachments()
+}
+
+pub fn Issue.download(i: Issue, file: Attachment) -> std.bytes.Bytes needs { bb.System } fails { bb.Stop } {
+    let path = "attachment/content/${bb.api.escaped(file.id)}"
+    let answer = i.site.send("GET", path, .None)?
+    if answer.status >= 300 { let _ = i.site.checked(answer, path)? }
+    answer.body.clone()
+}

@@ -1,0 +1,37 @@
+/// `bb sprint`: the sprints of the Jira project, for `--sprint` on the issue commands.
+namespace bb.commands.sprint
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let state = call.text("state") ?? "open"
+    let states = match state {
+        "open" => "active,future",
+        "all" => "active,future,closed",
+        "active" | "future" | "closed" => state,
+        _ => fail bb.misuse("invalid argument ${bb.text.quoted(state)} for \"-s, --state\" flag: valid values are {open|active|future|closed|all}"),
+    }
+    let project = bb.jira.project(call)?
+    let found = project.sprints(states)?
+    if wanted is .Some(fields) {
+        return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), field(s, name)) for name in fields]) for s in found]), call)?
+    }
+    if found.is_empty() { return bb.platform.nothing("${project.key} has no $state sprints") }
+    let table = bb.output.Table { headers: ["id", "name", "state", "board", "ends"] }
+    for s in found {
+        let style = if s.state == "active" { "32" } else { "90" }
+        table.rows.push([bb.output.Cell { text: "${s.id}", style: "36" }, bb.output.plain(s.name), bb.output.Cell { text: s.state.clone(), style }, bb.output.plain(s.board), bb.output.plain(bb.text.cut(s.end, "T").0)])
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn field(s: bb.jira.Sprint, name: str) -> std.json.Value {
+    match name {
+        "id" => bb.json.number(s.id),
+        "name" => bb.json.string(s.name),
+        "state" => bb.json.string(s.state),
+        "board" => bb.json.string(s.board),
+        "goal" => bb.json.string(s.goal),
+        "startDate" => bb.json.string(s.start),
+        _ => bb.json.string(s.end),
+    }
+}

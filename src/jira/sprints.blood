@@ -1,0 +1,85 @@
+/// The sprints of a project's boards.
+namespace bb.jira
+
+pub struct Sprint {
+    id: u64
+    name: str
+    /// `active`, `future` or `closed`.
+    state: str
+    start: str
+    end: str
+    goal: str
+    board: str
+}
+
+priv fn read_sprint(data: std.json.Value, board: str) -> Sprint {
+    Sprint {
+        id: std.num.parse_u64(bb.json.text_at(data, "id")) ?? 0,
+        name: bb.json.text_at(data, "name"),
+        state: bb.json.text_at(data, "state"),
+        start: bb.json.text_at(data, "startDate"),
+        end: bb.json.text_at(data, "endDate"),
+        goal: bb.json.text_at(data, "goal"),
+        board: board.clone(),
+    }
+}
+
+/// Every item of a list of Jira's boards API, up to `limit`.
+pub fn Site.board_pages(s: Site, path: str, list: str, limit: u64) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<std.json.Value> = []
+    while out.len() < limit {
+        let page = s.call("GET", bb.api.with_query("rest/agile/1.0/$path", [("startAt", "${out.len()}"), ("maxResults", "50")]), .None)?
+        let items = bb.json.list_at(page, list)
+        for item in items {
+            if out.len() < limit { out.push(item.clone()) }
+        }
+        let total = std.num.parse_u64(bb.json.text_at(page, "total")) ?? std.u64.MAX
+        if items.is_empty() || bb.json.text_at(page, "isLast") == "true" || out.len() >= total { break }
+    }
+    out
+}
+
+pub fn Project.boards(p: Project) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    p.site.board_pages("board?projectKeyOrId=${bb.api.escaped(p.key)}", "values", 1000)?
+}
+
+/// The sprints in these states, `active,future`, each once although boards can share them.
+pub fn Project.sprints(p: Project, states: str) -> Vec<Sprint> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<Sprint> = []
+    for board in p.boards()? {
+        // A Kanban board has none, and Jira refuses to list them.
+        if bb.json.text_at(board, "type") == "kanban" { continue }
+        let path = "board/${bb.json.text_at(board, "id")}/sprint?state=${bb.api.escaped(states)}"
+        let found = p.site.board_pages(path, "values", 10000) catch {
+            bb.Stop { code, message, usage } => {
+                if message.contains("(HTTP 400)") { continue }
+                fail bb.Stop { code, message, usage }
+            },
+        }
+        for data in found {
+            let sprint = read_sprint(data, bb.json.text_at(board, "name"))
+            if !out.any({ s => s.id == sprint.id }) { out.push(sprint) }
+        }
+    }
+    out
+}
+
+/// The sprint a person means: `@current`, its name or its ID.
+pub fn Project.sprint(p: Project, text: str) -> Sprint needs { bb.System } fails { bb.Stop } {
+    let word = text.trim()
+    let is_current = word == "@current"
+    let all = p.sprints(if is_current { "active" } else { "active,future" })?
+    let found = [s.clone() for s in all if is_current || s.name.lower() == word.lower() || "${s.id}" == word]
+    if found.len() == 1 { return found[0].clone() }
+    let names = std.text.join(["${s.name} (${s.id})" for s in (if found.is_empty() { all } else { found })], ", ")
+    if !found.is_empty() { fail bb.stop("${p.key} has several sprints for ${bb.text.quoted(word)}; choose one by its ID: $names") }
+    if is_current { fail bb.stop("${p.key} has no active sprint") }
+    fail bb.stop("${p.key} has no open sprint ${bb.text.quoted(word)}; ${if names.is_empty() { "it has none at all" } else { "it has: $names" }}")
+}
+
+/// The JQL condition for `--sprint`.
+pub fn Project.sprint_condition(p: Project, text: str) -> str {
+    if text.trim() == "@current" { return "sprint IN openSprints()" }
+    let number: Option<u64> = try std.num.parse_u64(text.trim())
+    if number is .Some(id) { "sprint = $id" } else { "sprint = ${bb.api.filter_word(text.trim())}" }
+}

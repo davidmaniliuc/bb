@@ -1,0 +1,95 @@
+namespace bb.commands.issue
+
+/// `bb issue artifact`: gh's name for what Jira calls attachments.
+pub fn artifact_list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let limit = std.num.parse_u64(call.text("limit") ?? "1000") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    let issue = chosen(call)?
+    let files = issue.attachments()
+    files = files.slice(0, std.num.min(files.len(), limit))
+    if wanted is .Some(fields) {
+        return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), artifact_field(issue, file, name)) for name in fields]) for file in files]), call)?
+    }
+    if files.is_empty() { return bb.platform.nothing("no files are attached to ${issue.key()}") }
+    let table = bb.output.Table { headers: ["id", "name", "size", "type", "by", "attached"] }
+    for file in files {
+        table.rows.push([bb.output.Cell { text: file.id.clone(), style: "36" }, bb.output.plain(file.name), bb.output.plain(bb.text.file_size(file.size)),
+            bb.output.plain(file.kind), bb.output.plain(file.author), bb.output.time_cell(file.created_at)])
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn artifact_field(issue: bb.jira.Issue, file: bb.jira.Attachment, name: str) -> std.json.Value {
+    match name {
+        "id" => bb.json.string(file.id),
+        "number" => bb.json.number(std.num.parse_u64(file.id) ?? 0),
+        "name" => bb.json.string(file.name),
+        "type" => bb.json.string(file.kind),
+        "createdAt" | "updatedAt" => bb.json.string(bb.text.utc(file.created_at)),
+        "creator" => bb.json.object([("login", bb.json.string(file.author))]),
+        "url" => bb.json.string("https://${issue.site.host}/rest/api/3/attachment/content/${file.id}"),
+        _ => .Null,
+    }
+}
+
+/// The issue of the first argument, and the attachments the others name by ID or by file name.
+priv fn picked_files(call: bb.cli.Call) -> (bb.jira.Issue, Vec<bb.jira.Attachment>) needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() { fail bb.stop("requires at least 1 arg(s), only received 0") }
+    let project = bb.jira.project(call)?
+    let issue = project.site.load(project.issue_key(call.args[0])?)?
+    let all = issue.attachments()
+    let out: Vec<bb.jira.Attachment> = []
+    for word in call.args.slice(1, call.args.len()) {
+        let found = [f.clone() for f in all if f.id == word || f.name == word]
+        if found.is_empty() { fail bb.stop("${issue.key()} has no attachment ${bb.text.quoted(word)}; `bb issue artifact list ${issue.key()}` shows them") }
+        if found.len() > 1 { fail bb.stop("${issue.key()} has ${found.len()} attachments called ${bb.text.quoted(word)}; use an ID from `bb issue artifact list ${issue.key()}`") }
+        out.push(found[0].clone())
+    }
+    if call.args.len() == 1 { out = all }
+    (issue, out)
+}
+
+pub fn artifact_download(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.given("output") && call.given("dir") { fail bb.misuse("specify only one of `--dir` or `--output`") }
+    if call.on("clobber") && call.on("skip-existing") { fail bb.misuse("specify only one of `--clobber` or `--skip-existing`") }
+    let (issue, files) = picked_files(call)?
+    if files.is_empty() { fail bb.stop("no files are attached to ${issue.key()}") }
+    if call.text("output") is .Some(path) {
+        if files.len() != 1 { fail bb.stop("`--output` takes one attachment, and this is ${files.len()}; use `--dir`") }
+        let bytes = issue.download(files[0])?
+        if path == "-" { return bb.platform.print_bytes(bytes.view_of())? }
+        return bb.platform.print("${bb.platform.save(bytes.view_of(), path, files[0].file_name(), call.on("clobber"))?}\n")?
+    }
+    let folder = call.text("dir") ?? "."
+    let taken: Vec<str> = []
+    for file in files {
+        // Two files of an issue can share a name.
+        let name = if taken.contains(file.file_name().lower()) { "${file.id}-${file.file_name()}" } else { file.file_name() }
+        taken.push(name.lower())
+        if call.on("skip-existing") && (std.sys.Fs.exists(std.path.join(folder, name)) ?? false) { continue }
+        bb.platform.print("${bb.platform.save(issue.download(file)?.view_of(), "$folder/", name, call.on("clobber"))?}\n")?
+    }
+}
+
+pub fn artifact_create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() { fail bb.stop("requires at least 1 arg(s), only received 0") }
+    let names = call.args.slice(1, call.args.len())
+    for name in call.all("attach") { names.push(name.clone()) }
+    if names.is_empty() { fail bb.misuse("name at least one file to attach") }
+    let files = bb.jira.files_to_attach(names)?
+    let project = bb.jira.project(call)?
+    let issue = project.site.load(project.issue_key(call.args[0])?)?
+    for file in issue.attach(files)? { bb.platform.print("${file.id}\t${file.name}\n")? }
+}
+
+pub fn artifact_delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() < 2 { fail bb.stop("requires at least 2 arg(s), only received ${call.args.len()}") }
+    if !call.on("yes") && !bb.platform.can_prompt() { fail bb.misuse("--yes required when not running interactively") }
+    let (issue, files) = picked_files(call)?
+    if !call.on("yes") && !bb.platform.confirm("Delete ${std.text.join([f.name.clone() for f in files], ", ")} from ${issue.key()}?", false)? { fail bb.stop("deletion not confirmed") }
+    for file in files {
+        let _ = issue.site.call("DELETE", "attachment/${bb.api.escaped(file.id)}", .None)?
+        bb.platform.removed("Deleted ${file.name} from ${issue.key()}")
+    }
+}

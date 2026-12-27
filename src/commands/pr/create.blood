@@ -55,6 +55,7 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         ("destination", bb.json.object([("branch", bb.json.object([("name", bb.json.string(base))]))])),
         ("draft", bb.json.boolean(is_draft)),
     ]
+    if call.on("close-source-branch") { request.push(("close_source_branch", bb.json.boolean(true))) }
     if !reviewers.is_empty() { request.push(("reviewers", bb.pulls.people(bb.pulls.find_people(repo.workspace, reviewers)?))) }
     let made = bb.pulls.PullRequest { data: bb.api.call("POST", "${repo.api_path()}/pullrequests", .Some(bb.json.object(request)))?, repo }
     bb.platform.print("${made.web_url()}\n")?
@@ -62,7 +63,7 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
 
 priv fn check_create_flags(call: bb.cli.Call) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
     if call.on("web") {
-        for flag in ["draft", "reviewer"] {
+        for flag in ["draft", "reviewer", "close-source-branch"] {
             if call.given(flag) { fail bb.misuse("the `--$flag` flag is not supported with `--web`") }
         }
         if call.on("dry-run") { fail bb.misuse("`--dry-run` is not supported when using `--web`") }

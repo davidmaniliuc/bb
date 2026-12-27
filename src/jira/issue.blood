@@ -1,7 +1,7 @@
 namespace bb.jira
 
 /// What bb asks Jira for about every issue. Comments are read apart.
-const FIELDS: str = "summary,description,status,resolution,resolutiondate,reporter,assignee,labels,created,updated,issuetype,fixVersions,parent,issuelinks,priority,duedate"
+const FIELDS: str = "summary,description,status,resolution,resolutiondate,reporter,assignee,labels,created,updated,issuetype,fixVersions,parent,issuelinks,priority,duedate,components,attachment"
 
 pub struct Issue {
     site: Site
@@ -49,6 +49,30 @@ pub fn Issue.labels(i: Issue) -> Vec<str> { [bb.json.text_of(l) for l in bb.json
 
 /// Its fix versions, Jira's nearest thing to milestones.
 pub fn Issue.versions(i: Issue) -> Vec<str> { [bb.json.text_at(v, "name") for v in bb.json.list_at(i.data, "fields.fixVersions")] }
+
+pub fn Issue.components(i: Issue) -> Vec<str> { [bb.json.text_at(c, "name") for c in bb.json.list_at(i.data, "fields.components")] }
+
+/// The value of the custom field whose kind ends in `kind`, such as `:gh-sprint`. Only an issue
+/// read with `load_all` says what its custom fields are.
+priv fn Issue.custom(i: Issue, kind: str) -> std.json.Value {
+    if bb.json.value_at(i.data, "schema") is .Object { keys, values } {
+        for n in 0..keys.len() {
+            if bb.json.text_at(values[n], "custom").ends_with(kind) { return bb.json.value_at(i.data, "fields.${keys[n]}") }
+        }
+    }
+    .Null
+}
+
+/// The sprint it is in, or was in last.
+pub fn Issue.sprint(i: Issue) -> std.json.Value {
+    let all = bb.json.list_at(bb.json.object([("all", i.custom(":gh-sprint"))]), "all")
+    for sprint in all {
+        if bb.json.text_at(sprint, "state") is "active" | "future" { return sprint.clone() }
+    }
+    if all.is_empty() { .Null } else { all[all.len() - 1].clone() }
+}
+
+pub fn Issue.team(i: Issue) -> str { team_name(i.custom(":atlassian-team")) }
 
 pub fn Issue.created_at(i: Issue) -> str { read_time(bb.json.text_at(i.data, "fields.created")) }
 

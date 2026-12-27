@@ -103,7 +103,10 @@ priv fn Site.root(s: Site) -> str needs { std.sys.Env } fails { bb.Stop } {
     "$gateway/ex/jira/${s.cloud_id}"
 }
 
-pub fn Site.url(s: Site, path: str) -> str needs { std.sys.Env } fails { bb.Stop } { "${s.root()?}/rest/api/2/$path" }
+/// The address of `path` under version 2 of the API, or of a path of another API, `rest/agile/...`.
+pub fn Site.url(s: Site, path: str) -> str needs { std.sys.Env } fails { bb.Stop } {
+    "${s.root()?}/${if path.starts_with("rest/") { "" } else { "rest/api/2/" }}$path"
+}
 
 /// The full address of `path`, for `bb api`: `rest/api/3/myself`, or a link to it on the site.
 /// Anything outside the site's APIs is refused, because the request carries the user's token.
@@ -124,7 +127,11 @@ pub fn Site.send(s: Site, method: str, path: str, body: Option<std.json.Value>) 
 }
 
 pub fn Site.call(s: Site, method: str, path: str, body: Option<std.json.Value>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
-    let answer = s.send(method, path, body)?
+    s.checked(s.send(method, path, body)?, path)?
+}
+
+/// The JSON of an answer, or what went wrong.
+pub fn Site.checked(s: Site, answer: bb.api.Response, path: str) -> std.json.Value needs { std.sys.Env } fails { bb.Stop } {
     if answer.status >= 300 {
         let message = "${error_text(answer)}\n${s.url(path)?}"
         if answer.status == 401 { fail bb.Stop { code: bb.EXIT_AUTH, message: "$message\nTry authenticating with:  bb auth login --hostname ${s.host}" } }

@@ -4,6 +4,8 @@ pub enum Body {
     None
     Text { bytes: std.bytes.Bytes }
     File { path: str }
+    /// Files of a form, each as its `file` field.
+    Files { paths: Vec<str> }
 }
 
 pub struct Request {
@@ -83,6 +85,10 @@ priv fn curl_config(request: Request, who: bb.account.Credential) -> std.bytes.B
         .None => {},
         .Text(bytes) => option(mut out, "data-raw", bytes.view_of())?,
         .File(path) => option(mut out, "data-binary", "@$path")?,
+        .Files(paths) => for path in paths {
+            // The quotes let a name have the commas and semicolons that curl splits on.
+            option(mut out, "form", "file=@\"${path.replace("\\", "\\\\").replace("\"", "\\\"")}\"")?
+        },
     }
     out
 }

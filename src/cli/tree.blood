@@ -37,17 +37,68 @@ F	e	email	string	The Atlassian account email that owns the API token
 C	issue list
 F		jql	query	Filter with a query in Jira's own language
 F		status	strings	Filter by status in the workflow, such as "In Review"
-J	status,priority,dueDate
+F		sprint	sprint	Filter by sprint: its name, its ID or "@current"
+J	status,priority,dueDate,sprint,team,components,links,attachments,transitions,customFields
 C	issue status
-J	status,priority,dueDate
+J	status,priority,dueDate,sprint,team,components,links,attachments,transitions,customFields
 C	issue view
-J	status,priority,dueDate
+J	status,priority,dueDate,sprint,team,components,links,attachments,transitions,customFields
+C	issue create
+F		priority	name	Set the priority
+F		due-date	date	Set the due date, as YYYY-MM-DD
+F		component	names	Set the components, separated by commas
+F		sprint	sprint	Put it in a sprint: its name, its ID or "@current"
+F		team	name	Set the team, by name or ID
+F		field	name=value	Set any other field by the name Jira shows
+F		link	type=issue	Link it to another issue, such as "relates to=SHOP-3"
 C	issue edit
 F		status	name	Move the issue to this status of its workflow
+F		priority	name	Set the priority
+F		due-date	date	Set the due date, as YYYY-MM-DD
+F		component	names	Set the components, separated by commas
+F		sprint	sprint	Put it in a sprint: its name, its ID or "@current"
+F		team	name	Set the team, by name or ID
+F		field	name=value	Set any other field by the name Jira shows
+F		add-link	type=issue	Link it to another issue, such as "relates to=SHOP-3"
+F		remove-link	issue	Remove the links to another issue
+F		add-watcher	login	Add people who watch the issue. Use "@me" for yourself.
+F		remove-watcher	login	Remove people who watch the issue
+C	issue clone		TARGETED COMMANDS	bb issue clone {<number> | <url>} [flags]	Copy an issue, with its fields and files
+F		to	key	Make the copy in another project
+F	t	title	string	Title for the copy
+F		type	name	Type for the copy
+F		priority	name	Set the priority
+F		due-date	date	Set the due date, as YYYY-MM-DD
+F		component	names	Set the components, separated by commas
+F		sprint	sprint	Put it in a sprint: its name, its ID or "@current"
+F		team	name	Set the team, by name or ID
+F		field	name=value	Set any other field by the name Jira shows
+F		no-attachments		Leave the attached files behind
+F		no-link		Don't link the copy to the original
+C	issue artifact		TARGETED COMMANDS	bb issue artifact <command> [flags]	Work with the files attached to an issue
+C	issue artifact create		AVAILABLE COMMANDS	bb issue artifact create {<number> | <url>} <file>... [flags]	Attach files to an issue
+C	issue artifact delete		AVAILABLE COMMANDS	bb issue artifact delete {<number> | <url>} {<id> | <name>}... [flags]	Delete attached files
+C	issue artifact download		AVAILABLE COMMANDS	bb issue artifact download {<number> | <url>} [{<id> | <name>}...] [flags]	Download attached files
+C	issue artifact list		AVAILABLE COMMANDS	bb issue artifact list {<number> | <url>} [flags]	List the files attached to an issue
+C	issue worklog		TARGETED COMMANDS	bb issue worklog {<number> | <url>} [<time>] [flags]	Show the time spent on an issue, or log more, such as 1h30m
+F	b	body	string	What the time went into
+C	sprint		CORE COMMANDS	bb sprint <command> [flags]	List the sprints of a Jira project
+F	R	repo	KEY	The project's key
+C	sprint list	ls	AVAILABLE COMMANDS	bb sprint list [flags]	List sprints
+F	s	state	string	Filter by state: {open|active|future|closed|all} (default "open")
+F	q	jq	expression	Filter JSON output using a jq expression
+F		json	fields	Output JSON with the specified fields
+J	id,name,state,board,goal,startDate,endDate
+C	pr comment
+F		path	file	Comment on a line of this file in the diff
+F		line	number	The line in the new version of the file
+F		old-line	number	The line in the old version, for one that was removed
+C	pr create
+F		close-source-branch		Delete the branch when the pull request is merged
 C	search issues
 F		jql	query	Filter with a query in Jira's own language
 F		status	strings	Filter by status in the workflow, such as "In Review"
-J	status,priority,dueDate
+J	status,priority,dueDate,sprint,team,components,links,attachments,transitions,customFields
 C	skill install	add	AVAILABLE COMMANDS	bb skill install [flags]	Teach your AI agents to use bb
 C	skill update		AVAILABLE COMMANDS	bb skill update	Update bb's skill where it is installed
 C	update		ADDITIONAL COMMANDS	bb update	Update bb to the newest release"#

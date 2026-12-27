@@ -45,13 +45,20 @@ priv fn ready_flags(path: str) -> Option<str> {
         "status" => .Some("exclude,org"),
         "skill install" => .Some("agent,dir,force,scope"),
         "skill update" | "update" => .Some(""),
+        "issue artifact create" => .Some("attach"),
+        "issue artifact delete" => .Some("yes"),
+        "issue artifact download" => .Some("clobber,dir,output,skip-existing"),
+        "issue artifact list" => .Some("jq,json,limit"),
+        "issue clone" => .Some("component,due-date,field,no-attachments,no-link,priority,sprint,team,title,to,type"),
+        "issue worklog" => .Some("body"),
+        "sprint list" => .Some("jq,json,state"),
         "issue close" => .Some("comment,duplicate-of,reason"),
-        "issue comment" => .Some("body,body-file,create-if-none,delete-last,edit-last,editor,web,yes"),
-        "issue create" => .Some("assignee,blocked-by,blocking,body,body-file,editor,label,milestone,parent,title,type,web"),
+        "issue comment" => .Some("attach,body,body-file,create-if-none,delete-last,edit-last,editor,web,yes"),
+        "issue create" => .Some("assignee,attach,blocked-by,blocking,body,body-file,component,due-date,editor,field,label,link,milestone,parent,priority,sprint,team,title,type,web"),
         "issue delete" => .Some("yes"),
         "issue develop" => .Some("base,branch-repo,checkout,list,name"),
-        "issue edit" => .Some("add-assignee,add-blocked-by,add-blocking,add-label,add-sub-issue,body,body-file,milestone,parent,remove-assignee,remove-blocked-by,remove-blocking,remove-label,remove-milestone,remove-parent,remove-sub-issue,status,title,type"),
-        "issue list" => .Some("assignee,author,jq,jql,json,label,limit,milestone,search,state,status,type,web"),
+        "issue edit" => .Some("add-assignee,add-blocked-by,add-blocking,add-label,add-link,add-sub-issue,add-watcher,attach,body,body-file,component,due-date,field,milestone,parent,priority,remove-assignee,remove-blocked-by,remove-blocking,remove-label,remove-link,remove-milestone,remove-parent,remove-sub-issue,remove-watcher,sprint,status,team,title,type"),
+        "issue list" => .Some("assignee,author,jq,jql,json,label,limit,milestone,search,sprint,state,status,type,web"),
         "issue reopen" => .Some("comment"),
         "issue status" => .Some("jq,json"),
         "issue view" => .Some("comments,jq,json,web"),
@@ -59,8 +66,8 @@ priv fn ready_flags(path: str) -> Option<str> {
         "pr checkout" => .Some("branch,detach,force,recurse-submodules"),
         "pr checks" => .Some("fail-fast,interval,jq,json,watch,web"),
         "pr close" => .Some("comment,delete-branch"),
-        "pr comment" => .Some("body,body-file,create-if-none,delete-last,edit-last,editor,web,yes"),
-        "pr create" => .Some("base,body,body-file,draft,dry-run,editor,fill,fill-first,fill-verbose,head,reviewer,template,title,web"),
+        "pr comment" => .Some("body,body-file,create-if-none,delete-last,edit-last,editor,line,old-line,path,web,yes"),
+        "pr create" => .Some("base,body,body-file,close-source-branch,draft,dry-run,editor,fill,fill-first,fill-verbose,head,reviewer,template,title,web"),
         "pr diff" => .Some("allow-escape-sequences,color,name-only,patch,web"),
         "pr edit" => .Some("add-reviewer,base,body,body-file,remove-reviewer,title"),
         "pr list" => .Some("author,base,draft,head,jq,json,limit,search,state,web"),
@@ -116,10 +123,10 @@ priv fn missing(path: str) -> Option<(str, str)> {
         "preview" => .Some(("bb has no previews", "see what works with `bb --help`")),
         "search commits" => .Some(("Bitbucket can't search for commits", "search a clone with `git log --grep WORD` or `git log -S CODE`")),
         "skill" => .Some(("Bitbucket has no directory of agent skills", "install bb's own with `bb skill install`, or clone another's repository with `bb repo clone` and copy its folder to where your agent looks")),
-        "issue artifact" => .Some(("Jira issues have no artifacts", "link to the file in a comment with `bb issue comment`")),
+        "issue artifact" => .Some(("Jira's attachments can't be edited or shown in a terminal", "use `bb issue artifact download`, or attach a new file with `bb issue artifact create`")),
         "issue lock" | "issue unlock" => .Some(("Jira can't lock an issue's comments", "restrict who can comment through the Jira project's permissions")),
         "issue pin" | "issue unpin" => .Some(("Jira can't pin an issue", "give it a label with `bb issue edit --add-label` and filter by it")),
-        "issue transfer" => .Some(("Jira moves issues in bulk, and asks how to map each field", "use Move in the issue's menu, `bb issue view --web`")),
+        "issue transfer" => .Some(("bb can't move an issue, only copy it", "use `bb issue clone --to KEY`, or Move in the issue's menu, `bb issue view --web`")),
         "label" => .Some(("a Jira label exists as long as an issue has it", "add or remove one with `bb issue edit --add-label` and `--remove-label`")),
         "project" => .Some(("Bitbucket has no project boards, and Jira's boards are filters over its issues", "list the issues with `bb issue list`")),
         "pr lock" | "pr unlock" => .Some(("Bitbucket can't lock a pull request's conversation", "restrict who can comment through the repository's permissions")),
@@ -158,6 +165,8 @@ priv fn missing_flag(path: str, flag: str) -> Option<str> {
         "interactions" | "reactions" => .Some("Bitbucket and Jira have no reactions to count"),
         "locked" => .Some("Bitbucket and Jira can't lock a conversation"),
         "app" if path == "search issues" => .Some("Jira can't search for that"),
+        "body" | "body-file" | "name" | "type" | "version" if path.starts_with("issue artifact") => .Some("Jira's attachments are plain files, without versions"),
+        "delete-branch-on-merge" => .Some("Bitbucket's API doesn't have that setting; use `bb pr create --close-source-branch`, or `bb pr merge --delete-branch`"),
         "no-assignee" => .Some("Bitbucket pull requests have no assignees; use reviewers"),
         "no-label" => .Some("Bitbucket pull requests have no labels"),
         "no-milestone" => .Some("Bitbucket has no milestones"),
@@ -212,7 +221,8 @@ const TOKEN_SCOPES: str = "read:user:bitbucket,read:workspace:bitbucket,read:rep
 /// What it also needs to create, edit and delete repositories, and for `bb secret` and `bb variable`.
 const MORE_SCOPES: str = "admin:repository:bitbucket,delete:repository:bitbucket,admin:pipeline:bitbucket"
 
-const JIRA_SCOPES: str = "read:jira-work,write:jira-work,read:jira-user"
+/// The last three are for sprints, which are in another API.
+const JIRA_SCOPES: str = "read:jira-work,write:jira-work,read:jira-user,read:project:jira,read:board-scope:jira-software,read:sprint:jira-software"
 
 const TOKEN_PAGE: str = "https://id.atlassian.com/manage-profile/security/api-tokens"
 

@@ -1,0 +1,229 @@
+/// The fields that Jira lets a person fill in, found by the names it shows for them.
+namespace bb.jira
+
+/// A field of an issue's form, as Jira describes it.
+pub struct Field {
+    id: str
+    name: str
+    data: std.json.Value
+}
+
+/// The fields of the form for a new issue of the type called `kind`.
+pub fn Project.create_fields(p: Project, kind: str) -> Vec<Field> needs { bb.System } fails { bb.Stop } {
+    let types = "issue/createmeta/${bb.api.escaped(p.key)}/issuetypes"
+    let id = ""
+    for known in bb.json.list_at(p.site.call("GET", "$types?maxResults=200", .None)?, "issueTypes") {
+        if bb.json.text_at(known, "name") == kind { id = bb.json.text_at(known, "id") }
+    }
+    let out: Vec<Field> = []
+    loop {
+        let page = p.site.call("GET", "$types/${bb.api.escaped(id)}?startAt=${out.len()}&maxResults=100", .None)?
+        let found = bb.json.list_at(page, "fields")
+        for data in found { out.push(Field { id: bb.json.text_at(data, "fieldId"), name: bb.json.text_at(data, "name"), data: data.clone() }) }
+        if found.is_empty() || out.len() >= (std.num.parse_u64(bb.json.text_at(page, "total")) ?? 0) { return out }
+    }
+}
+
+/// The fields that can change on this issue now.
+pub fn Issue.edit_fields(i: Issue) -> Vec<Field> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<Field> = []
+    if bb.json.value_at(i.site.call("GET", "${i.path()}/editmeta", .None)?, "fields") is .Object { keys, values } {
+        for n in 0..keys.len() { out.push(Field { id: keys[n].clone(), name: bb.json.text_at(values[n], "name"), data: values[n].clone() }) }
+    }
+    out
+}
+
+pub fn Field.kind(f: Field) -> str { bb.json.text_at(f.data, "schema.type") }
+
+pub fn Field.is_sprint(f: Field) -> bool { bb.json.text_at(f.data, "schema.custom").ends_with(":gh-sprint") }
+
+pub fn Field.is_team(f: Field) -> bool { f.kind() == "team" || bb.json.text_at(f.data, "schema.custom").ends_with(":atlassian-team") }
+
+/// The field that a person means by `name`: its name, its ID, or `sprint` and `team`, whose names differ between sites.
+pub fn field_named(fields: Vec<Field>, name: str) -> Option<Field> {
+    let word = name.trim().lower()
+    for field in fields {
+        if field.id == word || word == "sprint" && field.is_sprint() || word == "team" && field.is_team() { return .Some(field.clone()) }
+    }
+    for field in fields {
+        if field.name.lower() == word { return .Some(field.clone()) }
+    }
+    .None
+}
+
+/// bb's flags for fields that have one of their own.
+priv const FLAGS: [(str, str); 5] = [("priority", "priority"), ("due-date", "duedate"), ("component", "components"), ("sprint", "sprint"), ("team", "team")]
+
+pub fn wants_fields(call: bb.cli.Call) -> bool {
+    call.given("field") || FLAGS.any({ flag => call.given(flag.0) })
+}
+
+/// What `--priority`, `--field NAME=VALUE` and the like ask for, as Jira takes it.
+pub fn Project.field_values(p: Project, call: bb.cli.Call, fields: Vec<Field>) -> Vec<(str, std.json.Value)> needs { bb.System } fails { bb.Stop } {
+    let asked: Vec<(str, str)> = []
+    for flag in FLAGS {
+        if call.given(flag.0) { asked.push((flag.1.clone(), std.text.join(call.all(flag.0), ","))) }
+    }
+    for pair in call.all("field") {
+        let (name, value) = bb.text.cut(pair, "=")
+        asked.push((name, value ?? fail bb.misuse("`--field` takes NAME=VALUE, not ${bb.text.quoted(pair)}")))
+    }
+    let out: Vec<(str, std.json.Value)> = []
+    for pair in asked {
+        let .Some(field) = field_named(fields, pair.0) else {
+            fail bb.stop("this issue's form in ${p.key} has no field ${bb.text.quoted(pair.0)}; it has: ${std.text.join([f.name.clone() for f in fields], ", ")}")
+        }
+        out.push((field.id.clone(), p.value_for(field, pair.1)?))
+    }
+    out
+}
+
+/// `text` as the value of `field`. Nothing clears the field.
+priv fn Project.value_for(p: Project, field: Field, text: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let is_list = field.kind() == "array"
+    if text.trim().is_empty() { return if is_list && !field.is_sprint() { bb.json.array([]) } else { std.json.Value.Null } }
+    if field.is_sprint() { return bb.json.number(p.sprint(text)?.id) }
+    if field.is_team() { return bb.json.string(p.team(field, text)?) }
+    if !is_list { return p.one_value(field, field.kind(), text)? }
+    // An option's name may have a comma in it.
+    let parts: Vec<str> = if field.option(text).is_some() { [text.clone()] } else { bb.text.comma_list(text) }
+    let out: Vec<std.json.Value> = []
+    for part in parts { out.push(p.one_value(field, bb.json.text_at(field.data, "schema.items"), part)?) }
+    bb.json.array(out)
+}
+
+priv fn Project.one_value(p: Project, field: Field, kind: str, text: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    match kind {
+        "number" => {
+            let _ = std.num.parse_f64(text.trim()) catch { _ => fail bb.stop("${bb.text.quoted(field.name)} takes a number, not ${bb.text.quoted(text)}") }
+            .Number(std.json.Number { text: text.trim() })
+        },
+        "user" => bb.json.object([("accountId", bb.json.string(p.site.find_person(text)?))]),
+        "timetracking" => bb.json.object([("originalEstimate", bb.json.string(text))]),
+        "issuelink" => bb.json.object([("key", bb.json.string(p.issue_key(text)?))]),
+        "option-with-child" => {
+            let (first, second) = bb.text.cut(text, ">")
+            let parent = field.option(first.trim()) ?? fail field.no_option(first.trim())
+            let .Some(name) = second else { return id_of(parent) }
+            for child in bb.json.list_at(parent, "children") {
+                if bb.json.text_at(child, "value").lower() == name.trim().lower() {
+                    return bb.json.object([("id", bb.json.string(bb.json.text_at(parent, "id"))), ("child", id_of(child))])
+                }
+            }
+            fail bb.stop("${bb.text.quoted(first.trim())} has no value ${bb.text.quoted(name.trim())}")
+        },
+        _ => {
+            if field.option(text) is .Some(option) { return id_of(option) }
+            if !bb.json.list_at(field.data, "allowedValues").is_empty() { fail field.no_option(text) }
+            if kind is "string" | "date" | "datetime" | "any" { bb.json.string(text) } else { bb.json.object([("name", bb.json.string(text))]) }
+        },
+    }
+}
+
+priv fn id_of(option: std.json.Value) -> std.json.Value { bb.json.object([("id", bb.json.string(bb.json.text_at(option, "id")))]) }
+
+/// The name an option shows: a priority has a `name`, and a custom field's option a `value`.
+priv fn label_of(option: std.json.Value) -> str {
+    let name = bb.json.text_at(option, "name")
+    if name.is_empty() { bb.json.text_at(option, "value") } else { name }
+}
+
+/// The value the field allows that is called `text`.
+pub fn Field.option(f: Field, text: str) -> Option<std.json.Value> {
+    for option in bb.json.list_at(f.data, "allowedValues") {
+        if label_of(option).lower() == text.trim().lower() { return .Some(option.clone()) }
+    }
+    .None
+}
+
+priv fn Field.no_option(f: Field, text: str) -> bb.Stop {
+    bb.stop("${bb.text.quoted(f.name)} has no value ${bb.text.quoted(text)}; it takes: ${std.text.join([label_of(o) for o in bb.json.list_at(f.data, "allowedValues")], ", ")}")
+}
+
+/// The ID of the team called `text`. Jira has no way to look one up by name, so bb reads the
+/// teams of the issues that changed last.
+priv fn Project.team(p: Project, field: Field, text: str) -> str needs { bb.System } fails { bb.Stop } {
+    let word = text.trim()
+    if word.len() >= 36 && word.split("-").len() >= 5 { return word }
+    let number = bb.text.cut(field.id, "customfield_").1 ?? fail bb.stop("bb can't read the teams of ${p.key}; pass the team's ID")
+    let names: Vec<str> = []
+    for place in ["project = ${bb.api.filter_word(p.key)} AND ", ""] {
+        let request = bb.json.object([
+            ("jql", bb.json.string("${place}cf[$number] IS NOT EMPTY ORDER BY updated DESC")),
+            ("fields", bb.json.array([bb.json.string(field.id)])),
+            ("maxResults", bb.json.number(100)),
+        ])
+        for issue in bb.json.list_at(p.site.call("POST", "search/jql", .Some(request))?, "issues") {
+            let team = bb.json.value_at(issue, "fields.${field.id}")
+            let name = team_name(team)
+            if name.lower() == word.lower() { return bb.json.text_at(team, "id") }
+            if !name.is_empty() && !names.contains(name) { names.push(name) }
+        }
+    }
+    fail bb.stop("no recent issue belongs to a team called ${bb.text.quoted(word)}; ${if names.is_empty() { "pass the team's ID" } else { "bb found: ${std.text.join(names, ", ")}. For another one, pass its ID" }}")
+}
+
+priv fn team_name(team: std.json.Value) -> str {
+    let name = bb.json.text_at(team, "name")
+    if name.is_empty() { bb.json.text_at(team, "title") } else { name }
+}
+
+/// The team that new issues of this repository get: `git config bb.jira-team NAME`.
+pub fn usual_team() -> str needs { std.sys.Process } {
+    bb.platform.git(["config", "bb.jira-team"]) catch { _ => "" }
+}
+
+/// What becomes of a field's value on a clone.
+pub enum Copied {
+    Whole { value: std.json.Value }
+    /// The new project lacks some of its values.
+    Part { value: std.json.Value }
+    Lost
+    /// The old issue has nothing there, or nothing worth telling.
+    Empty
+}
+
+/// The value of this field on `old`, in the form that a new issue takes.
+pub fn Field.copied(f: Field, old: Issue) -> Copied {
+    let value = bb.json.value_at(old.data, "fields.${f.id}")
+    let custom = bb.json.text_at(f.data, "schema.custom")
+    if value is .Null || custom.ends_with(":gh-lexo-rank") || custom.ends_with(":devsummarycf") { return .Empty }
+    if f.is_sprint() {
+        let sprint = old.sprint()
+        if !(bb.json.text_at(sprint, "state") is "active" | "future") { return .Empty }
+        return .Whole { value: bb.json.number(std.num.parse_u64(bb.json.text_at(sprint, "id")) ?? 0) }
+    }
+    if f.is_team() { return .Whole { value: bb.json.string(bb.json.text_at(value, "id")) } }
+    if f.kind() != "array" {
+        return if f.copied_one(f.kind(), value) is .Some(one) { Copied.Whole { value: one } } else { .Lost }
+    }
+    let all = bb.json.list_at(old.data, "fields.${f.id}")
+    if all.is_empty() { return .Empty }
+    let kept: Vec<std.json.Value> = []
+    for item in all {
+        if f.copied_one(bb.json.text_at(f.data, "schema.items"), item) is .Some(one) { kept.push(one) }
+    }
+    if kept.is_empty() { .Lost } else if kept.len() < all.len() { .Part { value: bb.json.array(kept) } } else { .Whole { value: bb.json.array(kept) } }
+}
+
+priv fn Field.copied_one(f: Field, kind: str, value: std.json.Value) -> Option<std.json.Value> {
+    match kind {
+        "string" if value is .Str(_) => .Some(value.clone()),
+        "number" | "date" | "datetime" => .Some(value.clone()),
+        "user" => .Some(bb.json.object([("accountId", bb.json.string(bb.json.text_at(value, "accountId")))])),
+        "timetracking" => {
+            let estimate = bb.json.text_at(value, "originalEstimate")
+            if estimate.is_empty() { .None } else { .Some(bb.json.object([("originalEstimate", bb.json.string(estimate))])) }
+        },
+        "option-with-child" => {
+            let parent = f.option(label_of(value)) ?? return .None
+            let child = bb.json.text_at(value, "child.value")
+            for known in bb.json.list_at(parent, "children") {
+                if bb.json.text_at(known, "value") == child { return .Some(bb.json.object([("id", bb.json.string(bb.json.text_at(parent, "id"))), ("child", id_of(known))])) }
+            }
+            .Some(id_of(parent))
+        },
+        // Another project has versions, components and options of its own, under other IDs.
+        _ => f.option(label_of(value)).map({ move option => id_of(option) }),
+    }
+}

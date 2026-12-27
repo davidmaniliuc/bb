@@ -4,6 +4,7 @@ pub fn comment(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let is_editing = call.on("edit-last")
     let is_deleting = call.on("delete-last")
     bb.commands.talk.check_comment_flags(call)?
+    let place = line_of(call)?
     let pull = bb.pulls.find(call)?
     if call.on("web") { return bb.platform.open_browser(pull.web_url())? }
     let last: Option<std.json.Value> = if is_editing || is_deleting { my_last_comment(pull)? } else { .None }
@@ -21,9 +22,30 @@ pub fn comment(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let url = if last.is_some() {
         bb.pulls.comment_url(pull, bb.api.call("PUT", path, .Some(bb.pulls.comment_body(text)))?)
     } else {
-        pull.comment(text)?
+        pull.comment_at(text, place)?
     }
     bb.platform.print("$url\n")?
+}
+
+/// The place in the diff that `--path`, `--line` and `--old-line` name, as Bitbucket takes it.
+priv fn line_of(call: bb.cli.Call) -> Option<std.json.Value> fails { bb.Stop } {
+    let is_line = call.given("line") || call.given("old-line")
+    let .Some(path) = call.text("path") else {
+        if is_line { fail bb.misuse("`--line` and `--old-line` need `--path`") }
+        return .None
+    }
+    if call.given("line") && call.given("old-line") { fail bb.misuse("specify only one of `--line` or `--old-line`") }
+    if call.on("edit-last") || call.on("delete-last") { fail bb.misuse("`--path` is for a new comment") }
+    let place: Vec<(str, std.json.Value)> = [("path", bb.json.string(path))]
+    // Bitbucket numbers the new version's lines in `to`, and the old version's in `from`.
+    for flag in [("line", "to"), ("old-line", "from")] {
+        if call.text(flag.0) is .Some(text) {
+            let number = std.num.parse_u64(text) ?? 0
+            if number == 0 { fail bb.misuse("invalid argument ${bb.text.quoted(text)} for \"--${flag.0}\" flag: it takes a line's number") }
+            place.push((flag.1.clone(), bb.json.number(number)))
+        }
+    }
+    .Some(bb.json.object(place))
 }
 
 priv fn my_last_comment(pull: bb.pulls.PullRequest) -> Option<std.json.Value> needs { bb.System } fails { bb.Stop } {
