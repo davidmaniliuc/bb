@@ -1,0 +1,205 @@
+namespace bb
+
+pub struct Given {
+    name: str
+    value: str
+}
+
+/// A parsed command line: which command, the flags given in order, and the operands.
+pub struct Call {
+    command: u64
+    flags: Vec<Given> = []
+    args: Vec<str> = []
+}
+
+/// A refused command line, and the command whose usage explains it.
+pub struct Refusal {
+    command: u64
+    message: str
+    usage: bool = true
+}
+
+pub fn Call.given(c: Call, name: str) -> bool {
+    c.text(name).is_some()
+}
+
+/// The last value given for `name`: a repeated flag replaces the earlier one, as in gh.
+pub fn Call.text(c: Call, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for flag in c.flags {
+        if flag.name == name { found = .Some(flag.value.clone()) }
+    }
+    found
+}
+
+/// Every value given for `name`, in order.
+pub fn Call.all(c: Call, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for flag in c.flags {
+        if flag.name == name { out.push(flag.value.clone()) }
+    }
+    out
+}
+
+/// Every value given for a list flag, split on commas.
+pub fn Call.list(c: Call, name: str) -> Vec<str> {
+    comma_list(std.text.join(c.all(name), ","))
+}
+
+/// Whether the on/off flag `name` is on; `--name=false` turns it off.
+pub fn Call.on(c: Call, name: str) -> bool {
+    (c.text(name) ?? "false") == "true"
+}
+
+/// Reads `words` the way gh does: flags anywhere, `--name=value`, `-xvalue`, grouped short
+/// flags, and `--` before operands that start with a dash.
+pub fn parse_words(tree: Tree, words: Vec<str>) -> Call fails { Refusal } {
+    let call = Call { command: 0 }
+    let i: u64 = 0
+    while i < words.len() {
+        let word = words[i].clone()
+        i += 1
+        if word == "--" {
+            while i < words.len() {
+                call.args.push(words[i].clone())
+                i += 1
+            }
+        } else if word.starts_with("--") {
+            let (name, inline) = cut(word[2..].clone(), "=")
+            let flag = find_flag(tree, call.command, { f => f.name == name }) ?? fail refuse(call, "unknown flag: --$name")
+            let value = if inline is .Some(v) {
+                v
+            } else if flag.value.is_empty() {
+                "true"
+            } else if i < words.len() {
+                i += 1
+                words[i - 1].clone()
+            } else {
+                fail missing_value(tree, call, flag, "--$name")
+            }
+            take_flag(mut call, flag, value)?
+        } else if word.starts_with("-") && word.len() > 1 {
+            let at: u64 = 1
+            while at < word.len() {
+                let end = word.floor_char_boundary(at + 1)
+                if end <= at { end = word.len() }
+                let letter = word[at..end].clone()
+                let rest = word[end..].clone()
+                let flag = find_flag(tree, call.command, { f => f.short == letter }) ?? fail refuse(call, "unknown shorthand flag: '$letter' in $word")
+                let value = if rest.starts_with("=") {
+                    at = word.len()
+                    rest[1..].clone()
+                } else if flag.value.is_empty() {
+                    at = end
+                    "true"
+                } else if !rest.is_empty() {
+                    at = word.len()
+                    rest
+                } else if i < words.len() {
+                    at = end
+                    i += 1
+                    words[i - 1].clone()
+                } else {
+                    fail missing_value(tree, call, flag, "'$letter' in $word")
+                }
+                take_flag(mut call, flag, value)?
+            }
+        } else if call.args.is_empty() && !tree.children(call.command).is_empty() {
+            call.command = tree.child(call.command, word) ?? fail refuse(call, unknown_command(tree, call.command, word))
+        } else {
+            call.args.push(word)
+        }
+    }
+    call
+}
+
+priv fn refuse(call: Call, message: str) -> Refusal {
+    Refusal { command: call.command, message: message.clone() }
+}
+
+/// `text` before the first `mark`, and what follows it when `mark` is there.
+pub fn cut(text: str, mark: str) -> (str, Option<str>) {
+    match (try text.find(mark)).ok() {
+        .Some(at) => (text[..at].clone(), .Some(text[at + mark.len()..].clone())),
+        .None => (text.clone(), .None),
+    }
+}
+
+priv fn find_flag(tree: Tree, command: u64, wanted: Flag -> bool) -> Option<Flag> {
+    for flag in tree.commands[command].flags {
+        if wanted(flag) { return .Some(flag.clone()) }
+    }
+    for flag in tree.inherited(command) {
+        if wanted(flag) { return .Some(flag.clone()) }
+    }
+    .None
+}
+
+priv fn take_flag(mut call: Call, flag: Flag, value: str) fails { Refusal } {
+    let read = if flag.value.is_empty() {
+        match value {
+            "1" | "t" | "T" | "true" | "TRUE" | "True" => "true",
+            "0" | "f" | "F" | "false" | "FALSE" | "False" => "false",
+            _ => fail refuse(call, "invalid argument ${quoted(value)} for ${quoted(flag_names(flag))} flag: strconv.ParseBool: parsing ${quoted(value)}: invalid syntax"),
+        }
+    } else {
+        if flag.value == "int" && (try std.num.parse_i64(value)).ok() is .None {
+            fail refuse(call, "invalid argument ${quoted(value)} for ${quoted(flag_names(flag))} flag: strconv.ParseInt: parsing ${quoted(value)}: invalid syntax")
+        }
+        value.clone()
+    }
+    call.flags.push(Given { name: flag.name.clone(), value: read })
+}
+
+priv fn flag_names(flag: Flag) -> str {
+    if flag.short.is_empty() { "--${flag.name}" } else { "-${flag.short}, --${flag.name}" }
+}
+
+/// `text` in double quotes with JSON's escapes, which are Go's `%q` for ordinary text.
+pub fn quoted(text: str) -> str {
+    std.json.encode<str>(text)
+}
+
+/// A flag at the end of the line without its value. `--json` lists what it could have taken.
+priv fn missing_value(tree: Tree, call: Call, flag: Flag, spelled: str) -> Refusal {
+    let fields = tree.commands[call.command].json_fields
+    if flag.name == "json" && !fields.is_empty() {
+        let listed = std.text.join(fields, "\n  ")
+        return Refusal { command: call.command, usage: false, message: "Specify one or more comma-separated fields for `--json`:\n  $listed" }
+    }
+    refuse(call, "flag needs an argument: $spelled")
+}
+
+priv fn unknown_command(tree: Tree, parent: u64, word: str) -> str {
+    let out = "unknown command ${quoted(word)} for ${quoted(tree.commands[parent].spelled())}"
+    let near: Vec<str> = []
+    if word == "help" {
+        near.push("--help")
+    } else {
+        for i in tree.children(parent) {
+            let name = tree.commands[i].name()
+            if tree.commands[i].group != "HIDDEN" && (name.starts_with(word) || edit_distance(name, word) <= 2) { near.push(name) }
+        }
+    }
+    if !near.is_empty() {
+        out.push("\n\nDid you mean this?\n\t")
+        out.push(std.text.join(near, "\n\t"))
+        out.push("\n")
+    }
+    out
+}
+
+/// How many one-byte edits turn `a` into `b`.
+priv fn edit_distance(a: str, b: str) -> u64 {
+    let row: Vec<u64> = [i for i in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let swap = if a.byte(i) == b.byte(j) { diagonal } else { diagonal + 1 }
+            diagonal = row[j + 1]
+            row[j + 1] = std.num.min(swap, std.num.min(row[j], diagonal) + 1)
+        }
+    }
+    row[b.len()]
+}

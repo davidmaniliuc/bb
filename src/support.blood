@@ -1,0 +1,95 @@
+namespace bb
+
+/// What bb can do with a command of the tree.
+pub enum Support {
+    /// It runs, and accepts these flags of its gh counterpart.
+    Ready { flags: Vec<str> }
+    /// Bitbucket has nothing behind it. `instead` is the nearest thing that works.
+    Missing { why: str, instead: str }
+    /// Bitbucket can do it and bb doesn't yet.
+    Planned
+}
+
+/// The flags each finished command accepts. A command is finished once it has a row here.
+priv fn ready_flags(path: str) -> Option<str> {
+    match path {
+        "api" => .Some("field,header,hostname,include,input,jq,method,paginate,raw-field,silent,slurp"),
+        "auth git-credential" => .Some(""),
+        "auth login" => .Some("email,git-protocol,hostname,insecure-storage,with-token"),
+        "auth logout" => .Some("hostname,user"),
+        "auth setup-git" => .Some("force,hostname"),
+        "auth status" => .Some("active,hostname,jq,json,show-token"),
+        "auth switch" => .Some("hostname,user"),
+        "auth token" => .Some("hostname,user"),
+        _ => .None,
+    }
+}
+
+/// Commands and groups with nothing behind them on Bitbucket: why, and what to use instead.
+priv fn missing(path: str) -> Option<(str, str)> {
+    match path {
+        "agent-task" => .Some(("Bitbucket has no agent tasks", "start a pipeline with `bb workflow run`")),
+        "attestation" => .Some(("Bitbucket doesn't store artifact attestations", "sign artifacts in a pipeline and publish the signature with them")),
+        "auth refresh" => .Some(("Atlassian API tokens have fixed scopes and can't be refreshed", "create a token with the scopes you need, then run `bb auth login`")),
+        "codespace" => .Some(("Bitbucket has no hosted development environments", "clone the repository with `bb repo clone`")),
+        "copilot" => .Some(("Bitbucket has no Copilot", "run your assistant's own command")),
+        "discussion" => .Some(("Bitbucket has no discussions", "comment on a pull request with `bb pr comment`")),
+        "event" => .Some(("Bitbucket has no event stream to listen to", "add a webhook in the repository's settings")),
+        "pr lock" | "pr unlock" => .Some(("Bitbucket can't lock a pull request's conversation", "restrict who can comment through the repository's permissions")),
+        "pr reopen" => .Some(("Bitbucket can't reopen a declined pull request", "open a new one from the same branch with `bb pr create`")),
+        "repo archive" | "repo unarchive" => .Some(("Bitbucket's API can't archive a repository", "make it read-only through its branch restrictions")),
+        _ => .None,
+    }
+}
+
+/// Flags with nothing behind them on Bitbucket, for commands that otherwise work.
+priv fn missing_flag(path: str, flag: str) -> Option<str> {
+    match flag {
+        "template" => .Some("bb doesn't have Go templates yet; use `--jq`"),
+        "web" | "clipboard" if path == "auth login" => .Some("Atlassian API tokens are created by hand at $TOKEN_PAGE"),
+        "scopes" => .Some("a token's scopes are chosen when it is created, at $TOKEN_PAGE"),
+        "secure-storage" | "expiring" | "no-expiring" | "no-refresh" => .Some("Atlassian API tokens don't refresh"),
+        "no-revoke" => .Some("bb never revokes a token; do that at $TOKEN_PAGE"),
+        "skip-ssh-key" => .Some("bb doesn't upload SSH keys while logging in"),
+        "preview" => .Some("Bitbucket's API has no previews"),
+        _ => .None,
+    }
+}
+
+const TOKEN_PAGE: str = "https://id.atlassian.com/manage-profile/security/api-tokens"
+
+pub fn support_of(command: Command) -> Support {
+    if ready_flags(command.path) is .Some(flags) { return Support.Ready { flags: comma_list(flags) } }
+    let words = command.path.split(" ")
+    while !words.is_empty() {
+        if missing(std.text.join(words, " ")) is .Some(found) {
+            return Support.Missing { why: found.0.clone(), instead: found.1.clone() }
+        }
+        let _ = words.pop() ?? ""
+    }
+    .Planned
+}
+
+/// Why `command` can't run, or `.None` when it can.
+pub fn unavailable(command: Command) -> Option<str> {
+    match support_of(command) {
+        .Ready(_) => .None,
+        .Missing { why, instead } => .Some("${command.spelled()}: $why.\nInstead, $instead."),
+        .Planned => .Some("${command.spelled()} isn't implemented yet.\nUntil then, `bb api` reaches every Bitbucket endpoint."),
+    }
+}
+
+/// Refuses the first flag of `call` that `command` can't honour, so none is ignored in silence.
+pub fn check_flags(command: Command, call: Call) fails { Stop } {
+    let .Ready(flags) = support_of(command) else { return }
+    for given in call.flags {
+        if !flags.contains(given.name) && given.name != "repo" && given.name != "help" {
+            fail stop("`--${given.name}` isn't available: ${flag_gap(command, given.name)}")
+        }
+    }
+}
+
+/// Why `command` doesn't accept `flag`.
+pub fn flag_gap(command: Command, flag: str) -> str {
+    missing_flag(command.path, flag) ?? "bb doesn't implement it yet"
+}

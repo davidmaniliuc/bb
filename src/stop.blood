@@ -1,0 +1,32 @@
+namespace bb
+
+/// Why a command ended early: what stderr says and the exit status.
+/// `usage` adds the command's usage after the message, as gh does for a misused command.
+pub struct Stop {
+    code: u8 = 1
+    message: str
+    usage: bool = false
+}
+
+const EXIT_CANCEL: u8 = 2
+const EXIT_AUTH: u8 = 4
+const EXIT_PENDING: u8 = 8
+
+/// A plain failure: `message` on stderr, exit 1.
+pub fn stop(message: str) -> Stop {
+    Stop { message: message.clone() }
+}
+
+/// The command line was wrong: `message`, then the command's usage, exit 1.
+pub fn misuse(message: str) -> Stop {
+    Stop { message: message.clone(), usage: true }
+}
+
+/// The command already said what went wrong: only the exit status is left.
+pub fn silent(code: u8) -> Stop {
+    Stop { code, message: "" }
+}
+
+pub fn io_stop(e: std.sys.IoError) -> Stop {
+    stop("$e")
+}

@@ -1,0 +1,62 @@
+namespace bb
+
+priv fn parsed(line: str) -> Call fails { Refusal } {
+    parse_words(command_tree(), line.split(" "))?
+}
+
+priv fn refusal(line: str) -> str {
+    try {
+        let _ = parsed(line)?
+        "accepted"
+    } catch {
+        Refusal { message, .. } => message.lines()[0].clone(),
+    }
+}
+
+test "flags are read in every spelling gh accepts" {
+    for line in ["pr list --limit 5 -w", "pr list --limit=5 --web", "pr list -L5 -w", "pr list -wL 5", "pr ls -L=5 --web=true"] {
+        let call = parsed(line)?
+        assert command_tree().commands[call.command].path == "pr list"
+        assert (call.text("limit") ?? "") == "5"
+        assert call.on("web")
+    }
+}
+
+test "a group's flag works before and after the subcommand" {
+    assert (parsed("pr -R a/b list")?.text("repo") ?? "") == "a/b"
+    assert (parsed("pr list -R a/b")?.text("repo") ?? "") == "a/b"
+}
+
+test "the last value of a repeated flag wins and lists keep all" {
+    let call = parsed("pr list -l one,two -l three -L 1 -L 2")?
+    assert (call.text("limit") ?? "") == "2"
+    assert call.list("label") == ["one", "two", "three"]
+}
+
+test "operands keep their order and -- protects dashes" {
+    assert parsed("api user -- -x --y")?.args == ["user", "-x", "--y"]
+    assert parsed("pr view -")?.args == ["-"]
+}
+
+test "refusals use gh's words" {
+    assert refusal("pr list --nope") == "unknown flag: --nope"
+    assert refusal("pr list -z") == "unknown shorthand flag: 'z' in -z"
+    assert refusal("pr list --limit") == "flag needs an argument: --limit"
+    assert refusal("pr list -L") == "flag needs an argument: 'L' in -L"
+    assert refusal("pr nope") == "unknown command \"nope\" for \"bb pr\""
+    assert refusal("pr list -w=maybe") == "invalid argument \"maybe\" for \"-w, --web\" flag: strconv.ParseBool: parsing \"maybe\": invalid syntax"
+}
+
+test "every finished command and its flags exist in the tree" {
+    let tree = command_tree()
+    let finished: u64 = 0
+    for command in tree.commands {
+        if support_of(command) is .Ready(flags) {
+            finished += 1
+            for name in flags {
+                assert command.flags.any({ f => f.name == name })
+            }
+        }
+    }
+    assert finished > 0
+}

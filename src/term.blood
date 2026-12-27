@@ -1,0 +1,17 @@
+namespace bb
+
+/// Writes to stdout. A reader that stopped early (`bb ... | head`) isn't an error.
+pub fn print(text: str) needs { std.sys.Stdio } fails { Stop } {
+    print_bytes(text)?
+}
+
+pub fn print_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { Stop } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes) catch { e => fail io_stop(e) }
+}
+
+/// Whether to color what goes to descriptor `fd`: a terminal without NO_COLOR, or CLICOLOR_FORCE.
+pub fn color_on(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var_non_empty("NO_COLOR").is_some() { return false }
+    if std.sys.Env.var_non_empty("CLICOLOR_FORCE") is .Some(force) && force != "0" { return true }
+    std.sys.Stdio.is_tty(fd) && (std.sys.Env.var("CLICOLOR") ?? "1") != "0"
+}

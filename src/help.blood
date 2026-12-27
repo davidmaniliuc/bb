@@ -1,0 +1,222 @@
+namespace bb
+
+/// Text for `bb help <topic>`.
+pub fn help_topic(name: str) -> Option<str> {
+    match name {
+        "environment" => .Some("""
+            BB_TOKEN: a token to use instead of the stored one.
+
+            BB_EMAIL: the Atlassian account email that owns BB_TOKEN. Leave it unset when BB_TOKEN
+            is a repository, project or workspace access token.
+
+            BB_REPO: the repository to use, as WORKSPACE/REPO, instead of the one in this directory.
+
+            BB_CONFIG_DIR: where bb keeps its files. The default is $$XDG_CONFIG_HOME/bb, then ~/.config/bb.
+
+            NO_COLOR: set to any value to print without colors.
+
+            CLICOLOR_FORCE: set to anything but 0 to print colors even when the output is piped.
+            """),
+        "exit-codes" => .Some("""
+            0: the command succeeded.
+            1: it failed, or Bitbucket has no equivalent.
+            2: it was cancelled.
+            4: it needs authentication.
+            8: `bb pr checks` found checks still running.
+            """),
+        _ => .None,
+    }
+}
+
+/// bb's own description of a finished command. The others show their one-line summary.
+priv fn description(path: str) -> Option<str> {
+    match path {
+        "" => .Some("Work with Bitbucket Cloud from the command line."),
+        "api" => .Some("""
+            Makes an authenticated HTTP request to the Bitbucket Cloud API and prints the response.
+
+            The endpoint is a path under https://api.bitbucket.org/2.0, such as `user` or
+            `repositories/{workspace}/{repo}`. In the endpoint and in `--field` values, `{workspace}`
+            (or `{owner}`), `{repo}` and `{branch}` are filled in from the current directory's
+            repository, or from BB_REPO.
+
+            The method is GET, or POST once there are fields or `--input`. `--raw-field` adds a string.
+            `--field` also reads `true`, `false`, `null` and integers as JSON, and `@file` (`@-` for
+            standard input) as the contents of a file. Write nested values as `key[sub]=value` and
+            lists as `key[]=value`. With `--method GET`, fields become the query string.
+
+            `--paginate` follows the `next` link of each page and prints every page. Add `--slurp` to
+            get them as one JSON array.
+            """),
+        "auth login" => .Some("""
+            Log in to Bitbucket Cloud with an Atlassian API token.
+
+            Create one at https://id.atlassian.com/manage-profile/security/api-tokens, choosing
+            Bitbucket and these scopes: `read:user:bitbucket`, `read:repository:bitbucket`,
+            `write:repository:bitbucket`, `read:pullrequest:bitbucket` and
+            `write:pullrequest:bitbucket`. A write scope doesn't include the read one.
+
+            On macOS the token is kept in the login keychain. Elsewhere, or with
+            `--insecure-storage`, it goes in a file only you can read.
+
+            For scripts, pass the token on standard input with `--with-token` and `--email`. Leave
+            `--email` out for a repository, project or workspace access token.
+            """),
+        _ => .None,
+    }
+}
+
+priv fn examples(path: str) -> Vec<str> {
+    match path {
+        "" => ["bb auth login", "bb api user", "bb api repositories/{workspace}/{repo}"],
+        "api" => [
+            "bb api user --jq .display_name",
+            "bb api repositories/{workspace}/{repo}/pullrequests --paginate --jq '.values[].title'",
+            "bb api -X GET repositories/{workspace}/{repo}/pullrequests -f state=MERGED",
+            "bb api repositories/{workspace}/{repo}/pullrequests/1/comments -f 'content[raw]=Looks good'",
+        ],
+        "auth login" => ["bb auth login", "bb auth login --with-token --email you@example.com < token.txt"],
+        _ => [],
+    }
+}
+
+/// The full help page, laid out like gh's.
+pub fn help_page(tree: Tree, at: u64, color: bool) -> str {
+    let command = tree.commands[at]
+    let out = description(command.path) ?? command.summary
+    out = out.trim()
+    out.push("\n\n")
+    let has_gaps = false
+    if support_of(command) is .Ready(accepted) {
+        for flag in command.flags {
+            if !accepted.contains(flag.name) { has_gaps = true }
+        }
+    } else if tree.children(at).is_empty() && unavailable(command) is .Some(why) {
+        section(mut out, "NOT AVAILABLE", why, color)
+    }
+    section(mut out, "USAGE", command.usage, color)
+    if !command.aliases.is_empty() {
+        let prefix = if command.parent_path().is_empty() { "bb" } else { "bb ${command.parent_path()}" }
+        section(mut out, "ALIASES", std.text.join(["$prefix $alias" for alias in command.aliases], ", "), color)
+    }
+    let groups: Vec<str> = []
+    for i in tree.children(at) {
+        let group = tree.commands[i].group
+        if group != "HIDDEN" && !groups.contains(group) { groups.push(group.clone()) }
+    }
+    for group in groups {
+        let rows: Vec<str> = []
+        for i in tree.children(at) {
+            let child = tree.commands[i]
+            if child.group == group { rows.push("${pad("${child.name()}:", 14)} ${child.summary}") }
+        }
+        section(mut out, group, std.text.join(rows, "\n"), color)
+    }
+    if command.path.is_empty() {
+        section(mut out, "HELP TOPICS", "environment\nexit-codes", color)
+    }
+    let usable: Vec<Flag> = []
+    let gaps: Vec<str> = []
+    for flag in command.flags {
+        if has_gaps && !accepts(command, flag.name) {
+            gaps.push("--${flag.name}: ${flag_gap(command, flag.name)}")
+        } else {
+            usable.push(flag.clone())
+        }
+    }
+    if !usable.is_empty() { section(mut out, "FLAGS", flag_rows(usable), color) }
+    let inherited = tree.inherited(at)
+    if !inherited.is_empty() { section(mut out, "INHERITED FLAGS", flag_rows(inherited), color) }
+    if !gaps.is_empty() { section(mut out, "UNAVAILABLE FLAGS", std.text.join(gaps, "\n"), color) }
+    if !command.json_fields.is_empty() {
+        section(mut out, "JSON FIELDS", wrap_list(command.json_fields, 80), color)
+    }
+    let shown = examples(command.path)
+    if !shown.is_empty() {
+        section(mut out, "EXAMPLES", std.text.join(["$$ $line" for line in shown], "\n"), color)
+    }
+    section(mut out, "LEARN MORE", "Use `bb <command> <subcommand> --help` for more information about a command.\nLearn about exit codes using `bb help exit-codes`", color)
+    out
+}
+
+priv fn accepts(command: Command, flag: str) -> bool {
+    support_of(command) is .Ready(flags) && flags.contains(flag)
+}
+
+/// The short usage a misused command prints.
+pub fn usage_text(tree: Tree, at: u64) -> str {
+    let command = tree.commands[at]
+    let out = "Usage:  ${command.usage}"
+    let children: Vec<str> = []
+    for i in tree.children(at) {
+        if tree.commands[i].group != "HIDDEN" { children.push("  ${tree.commands[i].name()}") }
+    }
+    if !children.is_empty() {
+        out.push("\n\nAvailable commands:\n")
+        out.push(std.text.join(children, "\n"))
+        out.push("\n")
+    } else if !command.flags.is_empty() {
+        out.push("\n\nFlags:\n")
+        out.push(indent(flag_rows(command.flags)))
+        out.push("\n")
+    }
+    out
+}
+
+priv fn section(mut out: str, title: str, body: str, color: bool) {
+    out.push(if color { "\u{1b}[1m$title\u{1b}[0m" } else { title })
+    out.push("\n")
+    out.push(indent(body))
+    out.push("\n\n")
+}
+
+priv fn indent(text: str) -> str {
+    std.text.join([if line.is_empty() { "" } else { "  $line" } for line in text.lines()], "\n")
+}
+
+/// Flags in gh's columns, sorted by name.
+priv fn flag_rows(flags: Vec<Flag>) -> str {
+    let sorted = flags.clone()
+    sorted.sort_by { a, b => a.name.cmp(b.name) }
+    let any_short = sorted.any({ f => !f.short.is_empty() })
+    let lefts: Vec<str> = []
+    let width: u64 = 0
+    for flag in sorted {
+        let left = if !flag.short.is_empty() { "-${flag.short}, " } else if any_short { "    " } else { "" }
+        left.push("--${flag.name}")
+        left.push(if flag.value.is_empty() { "[=true|false]" } else { " ${flag.value}" })
+        width = std.num.max(width, left.len())
+        lefts.push(left)
+    }
+    let rows: Vec<str> = []
+    for i in 0..sorted.len() {
+        rows.push("${pad(lefts[i], width)}   ${sorted[i].help}")
+    }
+    std.text.join(rows, "\n")
+}
+
+/// `text` followed by spaces up to `width` bytes.
+priv fn pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+/// `words` joined by commas and broken into lines shorter than `width`.
+priv fn wrap_list(words: Vec<str>, width: u64) -> str {
+    let out = ""
+    let column: u64 = 0
+    for i in 0..words.len() {
+        let piece = if i + 1 < words.len() { "${words[i]}," } else { words[i].clone() }
+        if column > 0 && column + 1 + piece.len() > width {
+            out.push("\n")
+            column = 0
+        } else if column > 0 {
+            out.push(" ")
+            column += 1
+        }
+        out.push(piece)
+        column += piece.len()
+    }
+    out
+}

@@ -1,0 +1,79 @@
+namespace bb
+
+const VERSION: str = "0.1.0"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run(std.os.args()) }
+}
+
+/// Runs one command line and answers its exit status.
+pub fn run(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+    let tree = command_tree()
+    try {
+        let call = if !words.is_empty() && words[0] == "help" { help_call(tree, words)? } else { parse_words(tree, words)? }
+        let command = tree.commands[call.command]
+        try {
+            start(tree, call)?
+            0
+        } catch {
+            Stop { code, message, usage } => {
+                if !message.is_empty() { std.sys.Stdio.eprintln(message) }
+                if usage { print_usage(tree, call.command, message) }
+                code
+            },
+        }
+    } catch {
+        Refusal { command, message, usage } => {
+            std.sys.Stdio.eprintln(message)
+            if usage { print_usage(tree, command, message) }
+            1
+        },
+    }
+}
+
+/// `bb help pr list` as `bb pr list --help`; `bb help <topic>` keeps the topic as an operand.
+priv fn help_call(tree: Tree, words: Vec<str>) -> Call fails { Refusal } {
+    let asked = words.slice(1, words.len())
+    let call = Call { command: 0 }
+    if asked.len() == 1 && help_topic(asked[0]).is_some() {
+        call.args = asked
+    } else {
+        for word in asked {
+            call.command = tree.child(call.command, word) ?? fail Refusal { command: 0, message: "Unknown help topic [`${std.text.join(asked, " ")}`]" }
+        }
+    }
+    call.flags.push(Given { name: "help", value: "true" })
+    call
+}
+
+priv fn print_usage(tree: Tree, at: u64, after: str) needs { std.sys.Stdio } {
+    if !after.ends_with("\n") { std.sys.Stdio.eprintln("") }
+    std.sys.Stdio.eprintln(usage_text(tree, at))
+}
+
+/// Answers `--help`, `--version` and bare groups, then hands a real command to its handler.
+priv fn start(tree: Tree, call: Call) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Stop } {
+    let command = tree.commands[call.command]
+    if command.path.is_empty() && call.on("version") {
+        return print("bb version $VERSION\n")?
+    }
+    if command.path.is_empty() && !call.args.is_empty() {
+        return print(help_topic(call.args[0]) ?? "")?
+    }
+    if call.on("help") || !tree.children(call.command).is_empty() {
+        return print(help_page(tree, call.command, color_on(1)))?
+    }
+    if unavailable(command) is .Some(why) { fail stop(why) }
+    check_flags(command, call)?
+    if command.usage.ends_with("${command.name()} [flags]") && !call.args.is_empty() {
+        let plural = if call.args.len() > 1 { "s" } else { "" }
+        fail misuse("unknown argument$plural ${std.text.join([quoted(a) for a in call.args], " ")}")
+    }
+    dispatch(command, call)?
+}
+
+priv fn dispatch(command: Command, _call: Call) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Stop } {
+    match command.path {
+        _ => fail stop("${command.spelled()} has no handler"),
+    }
+}

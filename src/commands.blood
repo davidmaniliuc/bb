@@ -1,0 +1,139 @@
+namespace bb
+
+/// One flag. `value` names what it takes (`string`, `int`, `fields`) and is empty for an on/off flag.
+pub struct Flag {
+    short: str
+    name: str
+    value: str
+    help: str
+}
+
+/// One command of the tree. `path` is its words after `bb` (`pr list`), empty for `bb` itself.
+pub struct Command {
+    path: str
+    aliases: Vec<str>
+    group: str
+    usage: str
+    summary: str
+    flags: Vec<Flag> = []
+    json_fields: Vec<str> = []
+}
+
+pub struct Tree {
+    commands: Vec<Command>
+}
+
+/// What bb has and gh's help pages don't show, in the format of `COMMAND_TABLE`.
+/// A `C` row for a known command adds flags to it.
+priv const EXTRA_TABLE: str = r#"C	auth git-credential		HIDDEN	bb auth git-credential {get|store|erase}	Implements git credential helper protocol
+C	auth login
+F	e	email	string	The Atlassian account email that owns the API token"#
+
+/// Every command bb knows, with gh's names, aliases and flags.
+pub fn command_tree() -> Tree {
+    let tree = Tree { commands: [] }
+    read_table(mut tree, COMMAND_TABLE)
+    read_table(mut tree, EXTRA_TABLE)
+    tree
+}
+
+priv fn read_table(mut tree: Tree, table: str) {
+    let at: u64 = 0
+    for line in table.lines() {
+        let cells = line.split("\t")
+        match cells[0] {
+            "C" => {
+                at = tree.find(cells[1]) ?? tree.commands.len()
+                if at == tree.commands.len() {
+                    tree.commands.push(Command {
+                        path: cells[1].clone(),
+                        aliases: comma_list(cells[2]),
+                        group: cells[3].clone(),
+                        usage: cells[4].clone(),
+                        summary: cells[5].clone(),
+                    })
+                }
+            },
+            "F" => tree.commands[at].flags.push(Flag {
+                short: cells[1].clone(),
+                name: cells[2].clone(),
+                value: cells[3].clone(),
+                help: cells[4].clone(),
+            }),
+            _ => {
+                tree.commands[at].json_fields = comma_list(cells[1])
+            },
+        }
+    }
+}
+
+/// `a, b,c` as its parts, trimmed, without empty ones.
+pub fn comma_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") {
+        let word = part.trim()
+        if !word.is_empty() { out.push(word) }
+    }
+    out
+}
+
+pub fn Tree.find(t: Tree, path: str) -> Option<u64> {
+    for i in 0..t.commands.len() {
+        if t.commands[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+/// The command named `word` directly under command `parent`, by name or alias.
+pub fn Tree.child(t: Tree, parent: u64, word: str) -> Option<u64> {
+    for i in t.children(parent) {
+        if t.commands[i].name() == word || t.commands[i].aliases.contains(word) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Tree.children(t: Tree, parent: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..t.commands.len() {
+        if i != parent && t.commands[i].parent_path() == t.commands[parent].path && !t.commands[i].path.is_empty() {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// Flags of the groups above `at`, which `at` accepts too (`--repo` on `pr`), then `--help`.
+pub fn Tree.inherited(t: Tree, at: u64) -> Vec<Flag> {
+    let out: Vec<Flag> = []
+    if t.commands[at].path.is_empty() { return out }
+    let path = t.commands[at].parent_path()
+    while !path.is_empty() {
+        if t.find(path) is .Some(i) {
+            for flag in t.commands[i].flags { out.push(flag.clone()) }
+        }
+        path = parent_of(path)
+    }
+    out.push(Flag { short: "", name: "help", value: "", help: "Show help for command" })
+    out
+}
+
+/// The last word of the path; `bb` for the root.
+pub fn Command.name(c: Command) -> str {
+    let words = c.path.split(" ")
+    if c.path.is_empty() { "bb" } else { words[words.len() - 1].clone() }
+}
+
+/// The command as typed: `bb pr list`.
+pub fn Command.spelled(c: Command) -> str {
+    if c.path.is_empty() { "bb" } else { "bb ${c.path}" }
+}
+
+pub fn Command.parent_path(c: Command) -> str {
+    parent_of(c.path)
+}
+
+priv fn parent_of(path: str) -> str {
+    let words = path.split(" ")
+    let _ = words.pop() ?? ""
+    std.text.join(words, " ")
+}
