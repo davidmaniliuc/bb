@@ -1,0 +1,175 @@
+# Every method and path in https://api.bitbucket.org/swagger.json, read on 2026-12-27.
+PUT DELETE /addon
+GET /addon/{addon_key}/client-key
+GET /hook_events
+GET /hook_events/{subject_type}
+GET /repositories/{workspace}
+GET POST PUT DELETE /repositories/{workspace}/{repo_slug}
+GET POST /repositories/{workspace}/{repo_slug}/branch-restrictions
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/branch-restrictions/{id}
+GET /repositories/{workspace}/{repo_slug}/branching-model
+GET PUT /repositories/{workspace}/{repo_slug}/branching-model/settings
+GET /repositories/{workspace}/{repo_slug}/commit/{commit}
+POST DELETE /repositories/{workspace}/{repo_slug}/commit/{commit}/approve
+GET POST /repositories/{workspace}/{repo_slug}/commit/{commit}/comments
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/commit/{commit}/comments/{comment_id}
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/commit/{commit}/properties/{app_key}/{property_name}
+GET /repositories/{workspace}/{repo_slug}/commit/{commit}/pullrequests
+GET /repositories/{workspace}/{repo_slug}/commit/{commit}/reports
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/commit/{commit}/reports/{reportId}
+GET POST /repositories/{workspace}/{repo_slug}/commit/{commit}/reports/{reportId}/annotations
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/commit/{commit}/reports/{reportId}/annotations/{annotationId}
+GET /repositories/{workspace}/{repo_slug}/commit/{commit}/statuses
+POST /repositories/{workspace}/{repo_slug}/commit/{commit}/statuses/build
+GET PUT /repositories/{workspace}/{repo_slug}/commit/{commit}/statuses/build/{key}
+GET POST /repositories/{workspace}/{repo_slug}/commits
+GET POST /repositories/{workspace}/{repo_slug}/commits/{revision}
+GET /repositories/{workspace}/{repo_slug}/default-reviewers
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/default-reviewers/{target_username}
+GET POST /repositories/{workspace}/{repo_slug}/deploy-keys
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/deploy-keys/{key_id}
+GET /repositories/{workspace}/{repo_slug}/deployments
+GET /repositories/{workspace}/{repo_slug}/deployments/{deployment_uuid}
+GET POST /repositories/{workspace}/{repo_slug}/deployments_config/environments/{environment_uuid}/variables
+PUT DELETE /repositories/{workspace}/{repo_slug}/deployments_config/environments/{environment_uuid}/variables/{variable_uuid}
+GET /repositories/{workspace}/{repo_slug}/diff/{spec}
+GET /repositories/{workspace}/{repo_slug}/diffstat/{spec}
+GET POST /repositories/{workspace}/{repo_slug}/downloads
+GET DELETE /repositories/{workspace}/{repo_slug}/downloads/{filename}
+GET /repositories/{workspace}/{repo_slug}/effective-branching-model
+GET /repositories/{workspace}/{repo_slug}/effective-default-reviewers
+GET POST /repositories/{workspace}/{repo_slug}/environments
+GET DELETE /repositories/{workspace}/{repo_slug}/environments/{environment_uuid}
+POST /repositories/{workspace}/{repo_slug}/environments/{environment_uuid}/changes
+GET /repositories/{workspace}/{repo_slug}/file-conflicts/{spec}
+GET /repositories/{workspace}/{repo_slug}/filehistory/{commit}/{path}
+GET POST /repositories/{workspace}/{repo_slug}/forks
+GET POST /repositories/{workspace}/{repo_slug}/hooks
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/hooks/{uid}
+GET /repositories/{workspace}/{repo_slug}/merge-base/{revspec}
+GET /repositories/{workspace}/{repo_slug}/merge-queues
+GET /repositories/{workspace}/{repo_slug}/merge-queues/{merge_queue_uuid}
+GET /repositories/{workspace}/{repo_slug}/merge-queues/{merge_queue_uuid}/queue
+GET DELETE /repositories/{workspace}/{repo_slug}/merge-queues/{merge_queue_uuid}/queue/{pullrequest_id}
+GET PUT /repositories/{workspace}/{repo_slug}/override-settings
+GET /repositories/{workspace}/{repo_slug}/patch/{spec}
+GET /repositories/{workspace}/{repo_slug}/permissions-config/groups
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/permissions-config/groups/{group_slug}
+GET /repositories/{workspace}/{repo_slug}/permissions-config/users
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/permissions-config/users/{selected_user_id}
+GET POST /repositories/{workspace}/{repo_slug}/pipelines
+GET DELETE /repositories/{workspace}/{repo_slug}/pipelines-config/caches
+DELETE /repositories/{workspace}/{repo_slug}/pipelines-config/caches/{cache_uuid}
+GET /repositories/{workspace}/{repo_slug}/pipelines-config/caches/{cache_uuid}/content-uri
+GET POST /repositories/{workspace}/{repo_slug}/pipelines-config/runners
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/pipelines-config/runners/{runner_uuid}
+GET /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}
+GET /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/steps
+GET /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/steps/{step_uuid}
+GET /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/steps/{step_uuid}/log
+GET /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/steps/{step_uuid}/logs/{log_uuid}
+POST /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/steps/{step_uuid}/start
+GET /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/steps/{step_uuid}/test_reports
+GET /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/steps/{step_uuid}/test_reports/test_cases
+GET /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/steps/{step_uuid}/test_reports/test_cases/{test_case_uuid}/test_case_reasons
+POST /repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}/stopPipeline
+GET PUT /repositories/{workspace}/{repo_slug}/pipelines_config
+PUT /repositories/{workspace}/{repo_slug}/pipelines_config/build_number
+GET POST /repositories/{workspace}/{repo_slug}/pipelines_config/schedules
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/pipelines_config/schedules/{schedule_uuid}
+GET /repositories/{workspace}/{repo_slug}/pipelines_config/schedules/{schedule_uuid}/executions
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/pipelines_config/ssh/key_pair
+GET POST /repositories/{workspace}/{repo_slug}/pipelines_config/ssh/known_hosts
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/pipelines_config/ssh/known_hosts/{known_host_uuid}
+GET POST /repositories/{workspace}/{repo_slug}/pipelines_config/variables
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/pipelines_config/variables/{variable_uuid}
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/properties/{app_key}/{property_name}
+GET POST /repositories/{workspace}/{repo_slug}/pullrequests
+GET /repositories/{workspace}/{repo_slug}/pullrequests/activity
+GET PUT /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/activity
+POST DELETE /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/approve
+GET POST /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/comments
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/comments/{comment_id}
+POST DELETE /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/comments/{comment_id}/resolve
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/commits
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/conflicts
+POST /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/decline
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/diff
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/diffstat
+POST /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/merge
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/merge/task-status/{task_id}
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/mergeability/checks
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/patch
+POST DELETE /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/request-changes
+GET /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/statuses
+GET POST /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/tasks
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}/tasks/{task_id}
+GET PUT DELETE /repositories/{workspace}/{repo_slug}/pullrequests/{pullrequest_id}/properties/{app_key}/{property_name}
+GET /repositories/{workspace}/{repo_slug}/refs
+GET POST /repositories/{workspace}/{repo_slug}/refs/branches
+GET DELETE /repositories/{workspace}/{repo_slug}/refs/branches/{name}
+GET POST /repositories/{workspace}/{repo_slug}/refs/tags
+GET DELETE /repositories/{workspace}/{repo_slug}/refs/tags/{name}
+GET POST /repositories/{workspace}/{repo_slug}/src
+GET /repositories/{workspace}/{repo_slug}/src/{commit}/{path}
+GET /repositories/{workspace}/{repo_slug}/watchers
+POST /snippets
+GET POST /snippets/{workspace}
+GET PUT DELETE /snippets/{workspace}/{encoded_id}
+GET POST /snippets/{workspace}/{encoded_id}/comments
+GET PUT DELETE /snippets/{workspace}/{encoded_id}/comments/{comment_id}
+GET /snippets/{workspace}/{encoded_id}/commits
+GET /snippets/{workspace}/{encoded_id}/commits/{revision}
+GET /snippets/{workspace}/{encoded_id}/files/{path}
+GET PUT DELETE /snippets/{workspace}/{encoded_id}/watch
+GET /snippets/{workspace}/{encoded_id}/watchers
+GET PUT DELETE /snippets/{workspace}/{encoded_id}/{node_id}
+GET /snippets/{workspace}/{encoded_id}/{node_id}/files/{path}
+GET /snippets/{workspace}/{encoded_id}/{revision}/diff
+GET /snippets/{workspace}/{encoded_id}/{revision}/patch
+GET POST /teams/{username}/pipelines_config/variables
+GET PUT DELETE /teams/{username}/pipelines_config/variables/{variable_uuid}
+GET /user
+GET /user/emails
+GET /user/emails/{email}
+GET /user/workspaces
+GET /user/workspaces/{workspace}/permission
+GET /user/workspaces/{workspace}/permissions/repositories
+GET /users/{selected_user}
+GET POST /users/{selected_user}/gpg-keys
+GET DELETE /users/{selected_user}/gpg-keys/{fingerprint}
+GET POST /users/{selected_user}/pipelines_config/variables
+GET PUT DELETE /users/{selected_user}/pipelines_config/variables/{variable_uuid}
+GET PUT DELETE /users/{selected_user}/properties/{app_key}/{property_name}
+GET POST /users/{selected_user}/ssh-keys
+GET PUT DELETE /users/{selected_user}/ssh-keys/{key_id}
+GET /workspaces/{workspace}
+POST /workspaces/{workspace}/codesearch
+GET POST /workspaces/{workspace}/hooks
+GET PUT DELETE /workspaces/{workspace}/hooks/{uid}
+GET /workspaces/{workspace}/members
+GET /workspaces/{workspace}/members/{member}
+GET /workspaces/{workspace}/permissions
+GET /workspaces/{workspace}/permissions/repositories
+GET /workspaces/{workspace}/permissions/repositories/{repo_slug}
+GET /workspaces/{workspace}/pipelines-config/identity/oidc/.well-known/openid-configuration
+GET /workspaces/{workspace}/pipelines-config/identity/oidc/keys.json
+GET POST /workspaces/{workspace}/pipelines-config/runners
+GET PUT DELETE /workspaces/{workspace}/pipelines-config/runners/{runner_uuid}
+GET POST /workspaces/{workspace}/pipelines-config/variables
+GET PUT DELETE /workspaces/{workspace}/pipelines-config/variables/{variable_uuid}
+GET POST /workspaces/{workspace}/projects
+GET PUT DELETE /workspaces/{workspace}/projects/{project_key}
+GET /workspaces/{workspace}/projects/{project_key}/branching-model
+GET PUT /workspaces/{workspace}/projects/{project_key}/branching-model/settings
+GET /workspaces/{workspace}/projects/{project_key}/default-reviewers
+GET PUT DELETE /workspaces/{workspace}/projects/{project_key}/default-reviewers/{selected_user}
+GET POST /workspaces/{workspace}/projects/{project_key}/deploy-keys
+GET DELETE /workspaces/{workspace}/projects/{project_key}/deploy-keys/{key_id}
+GET /workspaces/{workspace}/projects/{project_key}/permissions-config/groups
+GET PUT DELETE /workspaces/{workspace}/projects/{project_key}/permissions-config/groups/{group_slug}
+GET /workspaces/{workspace}/projects/{project_key}/permissions-config/users
+GET PUT DELETE /workspaces/{workspace}/projects/{project_key}/permissions-config/users/{selected_user_id}
+GET /workspaces/{workspace}/pullrequests/{selected_user}
+GET /workspaces/{workspace}/settings/gpg/public-key

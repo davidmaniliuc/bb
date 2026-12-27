@@ -1,0 +1,70 @@
+namespace bb
+
+/// What a command may touch: the environment, files, other programs and the terminal.
+pub bundle System = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Tty.Live }
+
+/// What a finished program printed and the status it ended with.
+pub struct Ran {
+    code: u8
+    out: std.bytes.Bytes
+    err: str
+}
+
+/// Its standard output as text, without the final newline.
+pub fn Ran.text(r: Ran) -> str {
+    let text = std.text.from_utf8_lossy(r.out.view_of())
+    while text.ends_with("\n") { text = text[..text.len() - 1].clone() }
+    text
+}
+
+/// Runs `program`, feeding it `input`. Secrets go in `input`, never in `args`, because any
+/// process on the machine can read another's arguments.
+pub fn run_program(program: str, args: Vec<str>, input: [u8]) -> Ran needs { std.sys.Process } fails { Stop } {
+    let command = std.sys.command(program)
+    for arg in args { std.sys.arg(mut command, arg) }
+    try {
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+        let out = std.bytes.Bytes.new()
+        try {
+            feed(mut child, input)?
+            child.close_stdin()
+            while child.read_stdout_some(mut out)? > 0 {}
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                fail e
+            },
+        }
+        let ended = std.sys.IoChild.close(move child)?
+        let code: u8 = if ended.status is .Code(code) { code } else { 1 }
+        Ran { code, out, err: ended.stderr.clone() }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail stop("bb needs `$program`, which isn't installed or isn't on PATH"),
+        e => fail io_stop(e),
+    }
+}
+
+/// Writes `input` to the child, which may answer without reading all of it.
+priv fn feed(mut child: std.sys.IoChild, input: [u8]) fails { std.sys.IoError } {
+    child.write_all(input) catch {
+        std.sys.IoError { kind: .BrokenPipe, .. } => {},
+        e => fail e,
+    }
+}
+
+/// Runs git and answers what it printed.
+pub fn git(args: Vec<str>) -> str needs { std.sys.Process } fails { Stop } {
+    let ran = run_program("git", args, "")?
+    if ran.code != 0 { fail stop("failed to run git: ${ran.err.trim()}") }
+    ran.text()
+}
+
+/// Runs git with the terminal attached, so it can show progress and ask questions.
+pub fn git_attached(args: Vec<str>) needs { std.sys.Process } fails { Stop } {
+    let command = std.sys.command("git")
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    for arg in args { std.sys.arg(mut command, arg) }
+    let ran = std.sys.Process.run_status(command) catch { e => fail io_stop(e) }
+    if !(ran.status is .Code(0)) { fail silent(1) }
+}

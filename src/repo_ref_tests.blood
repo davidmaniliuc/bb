@@ -1,0 +1,35 @@
+namespace bb
+
+priv fn name_of(url: str) -> str {
+    if repo_of_url(url) is .Some(repo) { repo.full_name() } else { "none" }
+}
+
+test "every address Bitbucket hands out is recognised" {
+    for url in [
+        "git@bitbucket.org:acme/shop.git", "ssh://git@bitbucket.org/acme/shop.git", "ssh://git@altssh.bitbucket.org:443/acme/shop.git",
+        "https://ana@bitbucket.org/acme/shop.git", "https://bitbucket.org/acme/shop", "https://Bitbucket.org/acme/shop/pull-requests/7",
+    ] {
+        assert name_of(url) == "acme/shop"
+    }
+}
+
+test "other hosts and broken addresses are not" {
+    for url in ["git@github.com:acme/shop.git", "https://bitbucket.org.evil.example/acme/shop", "https://bitbucket.org/acme", "/srv/git/shop.git", "bitbucket.org", ""] {
+        assert name_of(url) == "none"
+    }
+}
+
+test "upstream comes before origin and the default is marked" {
+    let listing = "fork\tgit@bitbucket.org:me/shop.git (fetch)\nfork\tgit@bitbucket.org:me/shop.git (push)\norigin\tgit@bitbucket.org:ana/shop.git (fetch)\nhub\tgit@github.com:x/y.git (fetch)\nupstream\tgit@bitbucket.org:acme/shop.git (fetch)\n"
+    let found = read_remotes(listing, "origin")
+    assert [r.name.clone() for r in found] == ["upstream", "origin", "fork"]
+    assert [r.is_default for r in found] == [false, true, false]
+}
+
+test "--repo takes gh's formats" {
+    assert parse_repo("acme/shop")? == Repo { workspace: "acme", slug: "shop" }
+    assert parse_repo("bitbucket.org/acme/shop")?.full_name() == "acme/shop"
+    for bad in ["shop", "a/b/c/d", "/shop", "github.com/a/b", "https://github.com/a/b"] {
+        assert (try parse_repo(bad)).is_err()
+    }
+}

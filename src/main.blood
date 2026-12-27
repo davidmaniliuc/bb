@@ -7,11 +7,10 @@ pub fn main() -> u8 {
 }
 
 /// Runs one command line and answers its exit status.
-pub fn run(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } {
+pub fn run(words: Vec<str>) -> u8 needs { System } {
     let tree = command_tree()
     try {
         let call = if !words.is_empty() && words[0] == "help" { help_call(tree, words)? } else { parse_words(tree, words)? }
-        let command = tree.commands[call.command]
         try {
             start(tree, call)?
             0
@@ -52,7 +51,7 @@ priv fn print_usage(tree: Tree, at: u64, after: str) needs { std.sys.Stdio } {
 }
 
 /// Answers `--help`, `--version` and bare groups, then hands a real command to its handler.
-priv fn start(tree: Tree, call: Call) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Stop } {
+priv fn start(tree: Tree, call: Call) needs { System } fails { Stop } {
     let command = tree.commands[call.command]
     if command.path.is_empty() && call.on("version") {
         return print("bb version $VERSION\n")?
@@ -72,8 +71,16 @@ priv fn start(tree: Tree, call: Call) needs { std.sys.Env, std.sys.Fs, std.sys.P
     dispatch(command, call)?
 }
 
-priv fn dispatch(command: Command, _call: Call) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Stop } {
+priv fn dispatch(command: Command, call: Call) needs { System } fails { Stop } {
     match command.path {
+        "api" => api_command(call)?,
+        "auth git-credential" => auth_git_credential(call)?,
+        "auth login" => auth_login(call)?,
+        "auth logout" => auth_logout(call)?,
+        "auth setup-git" => auth_setup_git(call)?,
+        "auth status" => auth_status(command, call)?,
+        "auth switch" => auth_switch(call)?,
+        "auth token" => auth_token(call)?,
         _ => fail stop("${command.spelled()} has no handler"),
     }
 }

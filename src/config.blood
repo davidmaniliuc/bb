@@ -1,0 +1,92 @@
+namespace bb
+
+const HOST: str = "bitbucket.org"
+
+/// One logged-in account, named by its Atlassian email. A repository, project or workspace
+/// access token has no owner, so `access_token` is set and the name is only a label.
+/// `token` is filled only when it isn't in the keychain.
+@derive(std.Json, std.Eq)
+pub struct Account {
+    name: str
+    access_token: bool = false
+    git_protocol: str = "https"
+    token: str = ""
+}
+
+/// The user name git needs beside this account's token.
+pub fn Account.git_user(a: Account) -> str {
+    if a.access_token { "x-token-auth" } else { "x-bitbucket-api-token-auth" }
+}
+
+/// The accounts file, `hosts.json`. The first account is the active one.
+@derive(std.Json)
+pub struct Accounts {
+    accounts: Vec<Account> = []
+}
+
+pub fn Accounts.position(a: Accounts, name: str) -> Option<u64> {
+    for i in 0..a.accounts.len() {
+        if a.accounts[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Puts `account` first, replacing an earlier login of the same account.
+pub fn Accounts.activate(mut a: Accounts, account: Account) {
+    a.forget(account.name)
+    let rest = std.mem.take(mut a.accounts)
+    a.accounts.push(account.clone())
+    for other in move rest { a.accounts.push(other) }
+}
+
+pub fn Accounts.forget(mut a: Accounts, name: str) {
+    let kept: Vec<Account> = []
+    for account in a.accounts {
+        if account.name != name { kept.push(account.clone()) }
+    }
+    a.accounts = kept
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } fails { Stop } {
+    if std.sys.Env.var_non_empty("BB_CONFIG_DIR") is .Some(dir) { return dir }
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return std.path.join(dir, "bb") }
+    let home = std.sys.Env.var_non_empty("HOME") ?? fail stop("HOME isn't set, so bb can't find its configuration; set BB_CONFIG_DIR")
+    std.path.join(home, ".config/bb")
+}
+
+pub fn accounts_path() -> str needs { std.sys.Env } fails { Stop } {
+    std.path.join(config_dir()?, "hosts.json")
+}
+
+pub fn load_accounts() -> Accounts needs { std.sys.Env, std.sys.Fs } fails { Stop } {
+    let path = accounts_path()?
+    try {
+        std.json.decode<Accounts>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => Accounts {},
+        std.sys.IoError { path, kind } => fail io_stop(std.sys.IoError { path, kind }),
+        // The file can hold a token, so the message names only the file.
+        _ => fail stop("$path isn't valid; fix it, or delete it and run `bb auth login`"),
+    }
+}
+
+/// Replaces the accounts file in one step. Only the owner can read it, from the moment it exists.
+pub fn save_accounts(accounts: Accounts) needs { std.sys.Env, std.sys.Fs } fails { Stop } {
+    let path = accounts_path()?
+    try {
+        std.sys.Fs.make_dir_all(config_dir()?)?
+        let file = std.sys.AtomicFile.create(path, 0o600)?
+        try {
+            file.write_all(std.json.encode_pretty<Accounts>(accounts))?
+        } catch {
+            e => {
+                std.sys.AtomicFile.abort(move file)
+                fail e
+            },
+        }
+        std.sys.AtomicFile.commit(move file)?
+    } catch {
+        std.sys.IoError { path, kind } => fail io_stop(std.sys.IoError { path, kind }),
+        s => fail s,
+    }
+}
