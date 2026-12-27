@@ -14,6 +14,7 @@ def run(*command):
         sys.exit(code)
 
 
+run("blood", "pkg", "fetch")
 run("blood", "check", "src")
 run("blood", "test")
 run("blood", "build", "bb.main", "-o", BB)
