@@ -68,14 +68,26 @@ priv fn description(path: str) -> Option<str> {
             get them as one JSON array.
             """),
         "auth login" => .Some("""
-            Log in to Bitbucket Cloud with an Atlassian API token.
+            Log in to Bitbucket Cloud, through your browser or with an Atlassian API token.
 
-            Create one at https://id.atlassian.com/manage-profile/security/api-tokens, choosing
-            Bitbucket and these scopes: `read:user:bitbucket`, `read:repository:bitbucket`,
-            `write:repository:bitbucket`, `read:pullrequest:bitbucket` and
-            `write:pullrequest:bitbucket`. A write scope doesn't include the read one.
+            bb asks which one you want. `--web` picks the browser without asking: agree to give bb
+            access, and come back to the terminal. This login renews itself.
 
-            The token is kept in the login keychain on macOS and in Credential Manager on Windows.
+            Create a token at https://id.atlassian.com/manage-profile/security/api-tokens, choosing
+            Bitbucket and these scopes:
+              read:user:bitbucket            read:workspace:bitbucket
+              read:repository:bitbucket      write:repository:bitbucket
+              read:pullrequest:bitbucket     write:pullrequest:bitbucket
+              read:pipeline:bitbucket        write:pipeline:bitbucket
+
+            To create, edit and delete repositories, and to set pipeline secrets and variables, add:
+              admin:repository:bitbucket     delete:repository:bitbucket
+              admin:pipeline:bitbucket
+
+            The browser can't be used when bb runs on another machine, over SSH for example, because
+            it has to reach bb at http://localhost:8976. Use a token there.
+
+            The login is kept in the login keychain on macOS and in Credential Manager on Windows.
             On Linux, or with `--insecure-storage`, it goes in a file in bb's configuration folder.
 
             For issues, log in to your Jira site as well, with `--hostname NAME.atlassian.net`. That
@@ -98,7 +110,7 @@ priv fn examples(path: str) -> Vec<str> {
             "bb api -X GET repositories/{workspace}/{repo}/pullrequests -f state=MERGED",
             "bb api repositories/{workspace}/{repo}/pullrequests/1/comments -f 'content[raw]=Looks good'",
         ],
-        "auth login" => ["bb auth login", "bb auth login --with-token --email you@example.com < token.txt", "bb auth login --hostname acme.atlassian.net"],
+        "auth login" => ["bb auth login", "bb auth login --web", "bb auth login --with-token --email you@example.com < token.txt", "bb auth login --hostname acme.atlassian.net"],
         _ => [],
     }
 }

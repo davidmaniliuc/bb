@@ -21,7 +21,18 @@ bb api user --jq .display_name
 bb api 'repositories/{workspace}/{repo}/pullrequests' --paginate --jq '.values[].title'
 ```
 
-`bb auth login` asks for an Atlassian API token. `bb auth login --help` says where to create one and which scopes it needs.
+`bb auth login` asks whether to log in through your browser or with an Atlassian API token.
+`bb auth login --help` says where to create a token and which scopes it needs.
+
+### The browser login's app
+
+The browser login needs an app registered with Bitbucket, and bb doesn't have one built in yet. Until then, bb only offers the token,
+unless you register an app of your own:
+
+1. In a workspace you administer, open the settings, then **OAuth consumers**, then **Add consumer**.
+2. Set the callback URL to `http://localhost:8976/callback` and make it a private consumer.
+3. Give it these permissions: account write, repositories admin and delete, pull requests write, pipelines write and variables, snippets write.
+4. Save its key and secret as `{"key": "...", "secret": "..."}` in `~/.config/bb/oauth-app.json`, or `%APPDATA%\bb\oauth-app.json` on Windows.
 
 ## Test
 

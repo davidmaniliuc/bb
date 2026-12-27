@@ -30,7 +30,7 @@ pub fn token(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         let stored = bb.account.load_accounts()?
         stored.accounts.retain({ a => a.host == host && a.name == name })
         if stored.accounts.is_empty() { fail bb.stop("no token found for $host account $name") }
-        bb.account.stored_credential(stored.accounts[0])?
+        bb.api.credential_of(stored.accounts[0])?
     } else {
         credential_of(host) catch { bb.Stop { .. } => fail bb.stop("no token found for $host") }
     }
@@ -38,7 +38,7 @@ pub fn token(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
 }
 
 priv fn credential_of(host: str) -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
-    if host == bb.HOST { bb.account.credential()? } else { bb.jira.credential(host)? }
+    if host == bb.HOST { bb.api.credential()? } else { bb.jira.credential(host)? }
 }
 
 /// The one account that `--hostname` and `--user` leave.
@@ -68,7 +68,7 @@ pub fn logout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     stored.forget(gone)
     bb.account.save_accounts(stored)?
     bb.platform.done("Logged out of ${gone.host} account ${bb.platform.styled(gone.name, "1", 2)}")
-    bb.platform.warn("The API token was not revoked. Revoke it at ${bb.cli.TOKEN_PAGE}")
+    bb.platform.warn(if gone.browser { "bb was not removed from the apps that may use your account. Remove it in your Bitbucket settings" } else { "The API token was not revoked. Revoke it at ${bb.cli.TOKEN_PAGE}" })
     if was_active && stored.active(gone.host) is .Some(next) {
         bb.platform.done("Switched active account for ${gone.host} to ${bb.platform.styled(next.name, "1", 2)}")
     }

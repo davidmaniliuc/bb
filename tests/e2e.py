@@ -38,7 +38,9 @@ def known(file, before=""):
             yield methods.split(), re.compile(f"^{before}{shape}/?$")
 
 
-KNOWN = [*known("bitbucket_paths.txt"), *known("jira_paths.txt", "/jira"), *known("jira_paths.txt", GATEWAY), (["GET"], re.compile("^/jira/_edge/tenant_info$"))]
+KNOWN = [*known("bitbucket_paths.txt"), *known("jira_paths.txt", "/jira"), *known("jira_paths.txt", GATEWAY), (["GET"], re.compile("^/jira/_edge/tenant_info$")),
+         (["POST"], re.compile("^/site/oauth2/access_token$"))]
+APP = {"key": "appkey", "secret": "appsecret"}
 
 
 class Bitbucket(http.server.BaseHTTPRequestHandler):
@@ -56,7 +58,9 @@ class Bitbucket(http.server.BaseHTTPRequestHandler):
             "auth": self.headers.get("Authorization"), "headers": dict(self.headers), "body": body.decode(),
         })
         basic = "Basic " + base64.b64encode(f"{EMAIL}:{TOKEN}".encode()).decode()
-        if self.headers.get("Authorization") not in (basic, f"Bearer {TOKEN}"):
+        app = "Basic " + base64.b64encode(f"{APP['key']}:{APP['secret']}".encode()).decode()
+        good = [app] if path.startswith("/site/") else [basic, f"Bearer {TOKEN}", *self.server.access]
+        if self.headers.get("Authorization") not in good:
             return self.reply(401, {"type": "error", "error": {"message": "Token is invalid, expired, or not supported for this endpoint."}})
         if not any(self.command in methods and shape.match(path) for methods, shape in KNOWN):
             return self.reply(418, {"error": {"message": f"the API has no {self.command} {path}"}})
@@ -93,6 +97,7 @@ class Case(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=WINDOWS)
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bitbucket)
         self.server.seen = []
+        self.server.access = []
         self.server.answers = {("GET", "/user"): {"username": "ana", "nickname": "Ana", "display_name": "Ana Pop"}}
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -196,6 +201,104 @@ class Auth(Case):
         self.bb("auth", "login", "--with-token", stdin=TOKEN)
         self.assertEqual(self.last()["auth"], f"Bearer {TOKEN}")
         self.assertIn("account ana ", self.bb("auth", "status").stdout)
+
+    def browse_as(self, answer="code=c%2F1&state={state}"):
+        """A browser that agrees at once, and doesn't wait for the page."""
+        browser = self.home / "browser.py"
+        browser.write_text("import socket, sys, urllib.parse as u\n"
+                           "q = dict(u.parse_qsl(u.urlsplit(sys.argv[1]).query))\n"
+                           "assert q['client_id'] == 'appkey' and q['response_type'] == 'code', q\n"
+                           "socket.create_connection(('127.0.0.1', 8976))\n"
+                           f"for query in ('code=stolen&state=x', {answer!r}):\n"
+                           "    s = socket.create_connection(('127.0.0.1', 8976))\n"
+                           "    s.sendall(('GET /callback?' + query.format(**q) + ' HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n').encode())\n"
+                           "    s.recv(9999)\n", encoding="utf-8")
+        self.env["BB_BROWSER"] = f"{pathlib.Path(sys.executable).as_posix()} {browser.as_posix()}"
+        config = self.home / "config"
+        config.mkdir(exist_ok=True)
+        (config / "oauth-app.json").write_text(json.dumps(APP))
+        self.grants = 0
+
+        def grant(seen):
+            self.grants += 1
+            self.server.access = [f"Bearer access{self.grants}" + "x" * 600]
+            return {"access_token": self.server.access[0][7:], "refresh_token": f"refresh{self.grants}", "expires_in": self.lifetime, "token_type": "bearer"}
+        self.lifetime = 7200
+        self.server.answers["POST", "/site/oauth2/access_token"] = grant
+
+    def exchanges(self):
+        return [parse_qs(s["body"]) for s in self.server.seen if s["path"] == "/site/oauth2/access_token"]
+
+    def test_browser_login(self):
+        self.browse_as()
+        self.assertIn("Logged in as ana", self.bb("auth", "login", "--web").stderr)
+        self.assertEqual(self.exchanges(), [{"grant_type": ["authorization_code"], "code": ["c/1"]}])
+        self.bb("api", "user")
+        self.assertTrue(self.last()["auth"].startswith("Bearer access1x"))
+        self.assertTrue(self.bb("auth", "token").stdout.startswith("access1x"))
+        self.assertEqual(self.grants, 1)
+        got = self.bb("auth", "git-credential", "get", stdin="protocol=https\nhost=bitbucket.org\n").stdout
+        self.assertIn("username=x-token-auth\npassword=access1x", got)
+        self.assertIn("bb was not removed from the apps", self.bb("auth", "logout").stderr)
+        for secret in ("access1x", "refresh1", "appsecret"):
+            self.assertNotIn(secret, self.arguments.read_text())
+
+    def test_browser_login_renews_itself(self):
+        for extra in ([], ["--insecure-storage"]):
+            self.browse_as()
+            self.lifetime = 30
+            self.bb("auth", "login", "--web", *extra)
+            self.lifetime = 7200
+            running = [subprocess.Popen([BB, "api", "user"], env=self.env, cwd=self.repo, stdout=subprocess.DEVNULL) for _ in range(4)]
+            self.assertEqual([p.wait(60) for p in running], [0] * 4)
+            self.assertEqual(self.exchanges()[-1], {"grant_type": ["refresh_token"], "refresh_token": ["refresh1"]})
+            self.assertEqual(self.grants, 2)
+            self.bb("auth", "logout")
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_person_chooses_how_to_log_in(self):
+        import pty
+        for with_app, typed in ((True, "1\n1\ny\n"), (True, f"2\n1\n{EMAIL}\n{TOKEN}\nn\n"), (False, f"1\n{EMAIL}\n{TOKEN}\nn\n")):
+            self.browse_as()
+            if not with_app:
+                (self.home / "config/oauth-app.json").unlink()
+            terminal, inside = pty.openpty()
+            own = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
+            running = subprocess.Popen([sys.executable, "-c", own, BB, "auth", "login"], env={**self.env, "NO_COLOR": "1"}, cwd=self.repo,
+                                       stdin=inside, stdout=inside, stderr=inside, start_new_session=True)
+            os.close(inside)
+            # Each line is typed only once bb asks for it, because the hidden prompt drops what came before.
+            shown = b""
+            for line in typed.splitlines():
+                asked = shown.count(b"? ")
+                while shown.count(b"? ") == asked or not re.search(rb"[):] $", shown):
+                    shown += os.read(terminal, 4096)
+                os.write(terminal, line.encode() + b"\n")
+            try:
+                while more := os.read(terminal, 4096):
+                    shown += more
+            except OSError:
+                pass
+            os.close(terminal)
+            self.assertEqual(running.wait(60), 0, shown.decode())
+            self.assertIn("Logged in as " + ("ana" if typed.startswith("1\n1") else EMAIL), shown.decode())
+            self.assertEqual("web browser" in shown.decode(), with_app)
+            self.assertNotIn(TOKEN, shown.decode())
+            self.bb("auth", "logout")
+
+    def test_browser_login_that_ended(self):
+        self.browse_as()
+        self.lifetime = 30
+        self.bb("auth", "login", "--web")
+        self.server.answers["POST", "/site/oauth2/access_token"] = (400, {"error": "invalid_grant", "error_description": "Invalid refresh_token"})
+        self.assertIn("Invalid refresh_token\nTry again with:  bb auth login", self.bb("api", "user", code=4).stderr)
+
+    def test_browser_login_refused(self):
+        self.browse_as("error=access_denied&state={state}")
+        self.assertIn("you didn't give bb access", self.bb("auth", "login", "--web", code=1).stderr)
+        (self.home / "config/oauth-app.json").unlink()
+        self.assertIn("paste an API token", self.bb("auth", "login", "--web", code=1).stderr)
+        self.assertIn("--web or --with-token required", self.bb("auth", "login", code=1).stderr)
 
     def test_environment_token_wins(self):
         env = {"BB_TOKEN": TOKEN, "BB_EMAIL": EMAIL}

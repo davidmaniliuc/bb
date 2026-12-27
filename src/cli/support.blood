@@ -15,7 +15,7 @@ priv fn ready_flags(path: str) -> Option<str> {
     match path {
         "api" => .Some("field,header,hostname,include,input,jq,method,paginate,raw-field,silent,slurp"),
         "auth git-credential" => .Some(""),
-        "auth login" => .Some("email,git-protocol,hostname,insecure-storage,with-token"),
+        "auth login" => .Some("email,git-protocol,hostname,insecure-storage,web,with-token"),
         "auth logout" => .Some("hostname,user"),
         "auth setup-git" => .Some("force,hostname"),
         "auth status" => .Some("active,hostname,jq,json,show-token"),
@@ -100,7 +100,7 @@ priv fn missing(path: str) -> Option<(str, str)> {
     match path {
         "agent-task" => .Some(("Bitbucket has no agent tasks", "start a pipeline with `bb workflow run`")),
         "attestation" => .Some(("Bitbucket doesn't store artifact attestations", "sign artifacts in a pipeline and publish the signature with them")),
-        "auth refresh" => .Some(("Atlassian API tokens have fixed scopes and can't be refreshed", "create a token with the scopes you need, then run `bb auth login`")),
+        "auth refresh" => .Some(("bb renews browser logins by itself, and the scopes of a login can't change", "log in again with `bb auth login`")),
         "codespace" => .Some(("Bitbucket has no hosted development environments", "clone the repository with `bb repo clone`")),
         "copilot" => .Some(("Bitbucket has no Copilot", "run your assistant's own command")),
         "discussion" => .Some(("Bitbucket has no discussions", "comment on a pull request with `bb pr comment`")),
@@ -133,9 +133,9 @@ priv fn missing_flag(path: str, flag: str) -> Option<str> {
     match flag {
         "template" | "include-all-branches" if path is "repo create" | "repo edit" => .Some("Bitbucket has no template repositories; use `bb repo fork`"),
         "template" if path != "pr create" => .Some("bb doesn't have Go templates yet; use `--jq`"),
-        "web" | "clipboard" if path == "auth login" => .Some("Atlassian API tokens are created by hand at $TOKEN_PAGE"),
-        "scopes" => .Some("a token's scopes are chosen when it is created, at $TOKEN_PAGE"),
-        "secure-storage" | "expiring" | "no-expiring" | "no-refresh" => .Some("Atlassian API tokens don't refresh"),
+        "clipboard" if path == "auth login" => .Some("Bitbucket's login has no one-time code to copy"),
+        "scopes" => .Some("a browser login has the scopes of bb's app, and an API token those chosen at $TOKEN_PAGE"),
+        "secure-storage" | "expiring" | "no-expiring" | "no-refresh" => .Some("browser logins always end after two hours and bb renews them itself, and API tokens can't be renewed"),
         "no-revoke" => .Some("bb never revokes a token; do that at $TOKEN_PAGE"),
         "skip-ssh-key" => .Some("bb doesn't upload SSH keys while logging in"),
         "preview" => .Some("Bitbucket's API has no previews"),
@@ -178,6 +178,14 @@ priv fn missing_flag(path: str, flag: str) -> Option<str> {
         _ => .None,
     }
 }
+
+/// What a token needs for everyday work, in Bitbucket's names. None of them includes another.
+const TOKEN_SCOPES: str = "read:user:bitbucket,read:workspace:bitbucket,read:repository:bitbucket,write:repository:bitbucket,read:pullrequest:bitbucket,write:pullrequest:bitbucket,read:pipeline:bitbucket,write:pipeline:bitbucket"
+
+/// What it also needs to create, edit and delete repositories, and for `bb secret` and `bb variable`.
+const MORE_SCOPES: str = "admin:repository:bitbucket,delete:repository:bitbucket,admin:pipeline:bitbucket"
+
+const JIRA_SCOPES: str = "read:jira-work,write:jira-work,read:jira-user"
 
 const TOKEN_PAGE: str = "https://id.atlassian.com/manage-profile/security/api-tokens"
 

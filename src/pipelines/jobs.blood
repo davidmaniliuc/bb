@@ -50,7 +50,7 @@ pub fn Job.commands(j: Job) -> Vec<str> {
 /// Its whole log, or nothing when it never wrote one.
 pub fn Job.log(j: Job) -> str needs { bb.System } fails { bb.Stop } {
     let url = bb.api.url("${j.run.path()}/steps/${bb.api.escaped(bb.json.text_at(j.data, "uuid"))}/log")?
-    let answer = bb.api.send(bb.api.Request { url: url.clone() }, bb.account.credential()?)?
+    let answer = bb.api.send(bb.api.Request { url: url.clone() }, bb.api.credential()?)?
     if answer.status == 404 { return "" }
     bb.api.check_status(answer, url)?
     std.text.from_utf8_lossy(answer.body.view_of())

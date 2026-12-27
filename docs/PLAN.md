@@ -37,11 +37,17 @@ Go, forked from gh, is the fallback. The command mapping and API notes below app
 
 The spec is at <https://api.bitbucket.org/swagger.json> (174 paths). Use it to build a mock server for tests.
 
-App passwords were due to be removed on 28 July 2026, so log in with Atlassian API tokens.
+App passwords were due to be removed on 28 July 2026, so log in through the browser or with an Atlassian API token. The person chooses.
+
+The browser login is OAuth's authorization code flow (`src/api/browser_login.blood`). Bitbucket's docs mention neither a device flow nor PKCE,
+so the app's secret ships with bb, as gh's does. The app comes from `oauth-app.json` in bb's folder, else from the constants in that file, which are still empty.
+
 Still to confirm against a real account:
 
 - REST calls use Basic auth with the Atlassian account email and the token.
 - Git over HTTPS uses the username `x-bitbucket-api-token-auth` and the token.
+- Bitbucket accepts `http://localhost:8976/callback` as a callback address.
+- Whether refresh tokens change on use. bb stores whichever one it gets back.
 - Scopes don't imply each other: pull requests need `read:pullrequest:bitbucket` as well as `read:repository:bitbucket`.
 
 ## Jira API

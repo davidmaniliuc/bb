@@ -41,7 +41,7 @@ pub fn call(method: str, path: str, body: Option<std.json.Value>) -> std.json.Va
 
 /// Like `call`, for callers that need to see the status, whatever it is.
 pub fn send_json(method: str, path: str, body: Option<std.json.Value>) -> Response needs { bb.System } fails { bb.Stop } {
-    send(json_request(method, url(path)?, body), bb.account.credential()?)?
+    send(json_request(method, url(path)?, body), credential()?)?
 }
 
 pub fn json_request(method: str, url: str, body: Option<std.json.Value>) -> Request {

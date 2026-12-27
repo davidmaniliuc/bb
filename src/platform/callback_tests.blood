@@ -1,0 +1,8 @@
+namespace bb.platform
+
+test "only the answer with the right state counts" {
+    assert read_request_line("GET /callback?code=a%2Fb&state=s1 HTTP/1.1", "s1") == .Some([("code", "a/b"), ("state", "s1")])
+    for line in ["GET /callback?code=a HTTP/1.1", "GET /callback?code=a&state=s2 HTTP/1.1", "GET /favicon.ico HTTP/1.1", "POST /callback?state=s1 HTTP/1.1", ""] {
+        assert read_request_line(line, "s1").is_none()
+    }
+}

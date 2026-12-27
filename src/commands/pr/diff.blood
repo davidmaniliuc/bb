@@ -13,7 +13,7 @@ pub fn diff(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     }
     let kind = if call.on("patch") { "patch" } else { "diff" }
     let url = bb.api.url("${pull.api_path()}/$kind")?
-    let response = bb.api.send(bb.api.Request { url: url.clone() }, bb.account.credential()?)?
+    let response = bb.api.send(bb.api.Request { url: url.clone() }, bb.api.credential()?)?
     bb.api.check_status(response, url)?
     let raw = response.body.view_of()
     let is_raw = call.on("allow-escape-sequences")

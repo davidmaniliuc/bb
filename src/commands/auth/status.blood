@@ -22,7 +22,7 @@ priv fn examine(account: bb.account.Account, active: bool, env: Option<bb.accoun
         state: .Err("no token found"),
     }
     try {
-        let who = env.clone() ?? bb.account.stored_credential(account)?
+        let who = env.clone() ?? bb.api.credential_of(account)?
         login.source = who.source.clone()
         login.token = who.token.clone()
         let identity = identify(account.host, who)?

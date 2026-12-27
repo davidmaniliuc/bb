@@ -1,8 +1,7 @@
 namespace bb.platform
 
-/// Opens `url` in the user's browser: BB_BROWSER, what `bb config` says, BROWSER, then the system's own.
-pub fn open_browser(url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bb.Stop } {
-    if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Opening $url in your browser.") }
+/// The program that opens web pages, and its arguments: BB_BROWSER, what `bb config` says, BROWSER, then the system's own.
+priv fn browser_words() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
     let configured = load_settings()?.browser.clone()
     let chosen = std.sys.Env.var_non_empty("BB_BROWSER") ?? if !configured.is_empty() { configured } else { std.sys.Env.var("BROWSER") ?? "" }
     let words: Vec<str> = []
@@ -17,8 +16,33 @@ pub fn open_browser(url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
             _ => ["xdg-open"],
         }
     }
+    words
+}
+
+pub fn open_browser(url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { bb.Stop } {
+    if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Opening $url in your browser.") }
+    let words = browser_words()?
     let args = words.slice(1, words.len())
     args.push(url.clone())
     let ran = run(words[0], args, "")?
     if ran.code != 0 { fail bb.stop("couldn't open the browser: ${ran.err.trim()}") }
+}
+
+/// Opens `url` without waiting, for when the page has to talk to bb. Some systems' openers only
+/// end when the browser does.
+pub fn start_browser(url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+    std.sys.Stdio.eprintln("Opening your browser. If nothing happens, open this address yourself:\n$url")
+    let words = browser_words()?
+    let command = std.sys.command(words[0])
+    for word in words.slice(1, words.len()) { std.sys.arg(mut command, word) }
+    std.sys.arg(mut command, url)
+    // The address is on the screen, so a browser that won't start isn't the end.
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) catch {
+        _ => return warn("couldn't open the browser")
+    }
+    let left = std.sys.IoChild.detach(move child)
+    match move left {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child, .. }) => std.sys.IoChild.abort(move child),
+    }
 }

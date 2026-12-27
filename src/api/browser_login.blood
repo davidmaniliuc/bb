@@ -1,0 +1,137 @@
+/// Logging in through the browser: Bitbucket's OAuth, with bb's own registered app.
+/// https://support.atlassian.com/bitbucket-cloud/docs/use-oauth-on-bitbucket-cloud/
+namespace bb.api
+
+/// The app registered with Bitbucket. Its secret can't be kept from anyone who has bb, as with
+/// gh's: it says which program is asking, and opens no account by itself.
+priv const APP_KEY: str = ""
+priv const APP_SECRET: str = ""
+
+/// The app's callback address has this port in it.
+const CALLBACK_PORT: u16 = 8976
+
+@derive(std.Json)
+pub struct App {
+    key: str
+    secret: str
+}
+
+/// The app to log in with: `oauth-app.json` in bb's folder, else the one built in, if there is one.
+pub fn login_app() -> Option<App> needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    let path = std.path.join(bb.platform.config_dir()?, "oauth-app.json")
+    let app = try { std.json.decode<App>(std.sys.Fs.read_text(path)?)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => App { key: APP_KEY.clone(), secret: APP_SECRET.clone() },
+        std.sys.IoError { path, kind } => fail bb.io_stop(std.sys.IoError { path, kind }),
+        _ => fail bb.stop("$path isn't valid; it has to look like {\"key\": \"...\", \"secret\": \"...\"}"),
+    }
+    if app.key.is_empty() || app.secret.is_empty() { .None } else { .Some(app) }
+}
+
+/// What Bitbucket hands out: a token that works for two hours, and one to get the next with.
+pub struct Grant {
+    access: str
+    refresh: str
+    /// In seconds since 1970.
+    expires: i64
+}
+
+/// The form it is stored in. Tokens have no spaces.
+pub fn Grant.packed(g: Grant) -> str { "${g.access} ${g.refresh} ${g.expires}" }
+
+priv fn unpack(text: str) -> Option<Grant> {
+    let words = text.split(" ")
+    if words.len() != 3 { return .None }
+    let expires: Option<i64> = try std.num.parse_i64(words[2])
+    .Some(Grant { access: words[0].clone(), refresh: words[1].clone(), expires: expires ?? return .None })
+}
+
+priv fn oauth_url(name: str) -> str needs { std.sys.Env } fails { bb.Stop } {
+    let origin = if std.sys.Env.var_non_empty("BB_API_URL").is_none() { "https://${bb.HOST}" } else { base()?.replace("/2.0", "") }
+    "$origin/site/oauth2/$name"
+}
+
+/// Sends the user to Bitbucket and waits until they agree.
+pub fn log_in_with_browser(app: App) -> Grant needs { bb.System } fails { bb.Stop } {
+    let state = std.enc.hex_str(std.sys.Random.bytes(16) catch { _ => fail bb.stop("the system gave no random numbers") })
+    let url = with_query(oauth_url("authorize")?, [("client_id", app.key.clone()), ("response_type", "code"), ("state", state.clone())])
+    let code = ""
+    for param in bb.platform.browser_answer(url, CALLBACK_PORT, state)? {
+        if param.0 == "error" { fail bb.stop(if param.1 == "access_denied" { "you didn't give bb access" } else { "Bitbucket refused the login: ${bb.text.one_line(param.1)}" }) }
+        if param.0 == "code" { code = param.1.clone() }
+    }
+    if code.is_empty() { fail bb.stop("Bitbucket's answer had no code in it") }
+    ask_for_grant(app, [("grant_type", "authorization_code"), ("code", code)])?
+}
+
+priv fn ask_for_grant(app: App, fields: Vec<(str, str)>) -> Grant needs { bb.System } fails { bb.Stop } {
+    let form = with_query("", fields)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(form[1..])
+    let request = Request { method: "POST", url: oauth_url("access_token")?, headers: ["Accept: application/json", "Content-Type: application/x-www-form-urlencoded"], body: .Text(bytes) }
+    let answer = send(request, bb.account.Credential { email: app.key.clone(), token: app.secret.clone(), source: "" })?
+    let body = answer.json()
+    if answer.status >= 300 {
+        let why = bb.json.text_at(body, "error_description")
+        fail bb.Stop { code: bb.EXIT_AUTH, message: "Bitbucket refused the login: ${if why.is_empty() { "HTTP ${answer.status}" } else { why }}\nTry again with:  bb auth login" }
+    }
+    let grant = Grant {
+        access: bb.json.text_at(body, "access_token"),
+        refresh: bb.json.text_at(body, "refresh_token"),
+        expires: now() + (std.num.parse_i64(bb.json.text_at(body, "expires_in")) ?? 7200),
+    }
+    if grant.access.is_empty() || grant.refresh.is_empty() || "${grant.access}${grant.refresh}".contains(" ") { fail bb.stop("Bitbucket's answer had no token bb can use") }
+    grant
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+/// The credential for Bitbucket: `BB_TOKEN`, else the active account's.
+pub fn credential() -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
+    if std.sys.Env.var_non_empty("BB_TOKEN").is_none() && bb.account.load_accounts()?.active(bb.HOST) is .Some(account) { return credential_of(account)? }
+    bb.account.credential()?
+}
+
+/// The stored credential of `account`. A browser login's is renewed first when it is about to end.
+pub fn credential_of(account: bb.account.Account) -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
+    let stored = bb.account.stored_credential(account)?
+    if !account.browser { return stored }
+    if still_good(stored) is .Some(who) { return who }
+    // Two commands at once must not both spend the same refresh token.
+    let lock = std.path.join(bb.platform.config_dir()?, "login.lock")
+    try {
+        std.sys.Fs.with_lock(lock, .Exclusive) { renew(account)? }?
+    } catch {
+        std.sys.IoError { path, kind } => fail bb.io_stop(std.sys.IoError { path, kind }),
+        s => fail s,
+    }
+}
+
+/// `stored` with only its access token, unless that ends within a minute.
+priv fn still_good(stored: bb.account.Credential) -> Option<bb.account.Credential> needs { std.sys.Clock } {
+    let grant = unpack(stored.token) ?? return .None
+    if grant.expires <= now() + 60 { return .None }
+    .Some(bb.account.Credential { token: grant.access.clone(), email: "", source: stored.source.clone() })
+}
+
+priv fn renew(account: bb.account.Account) -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
+    // Another command may have renewed it while this one waited.
+    let accounts = bb.account.load_accounts()?
+    let latest = account.clone()
+    for known in accounts.accounts {
+        if known.host == account.host && known.name == account.name { latest = known.clone() }
+    }
+    let stored = bb.account.stored_credential(latest)?
+    if still_good(stored) is .Some(who) { return who }
+    let old = unpack(stored.token) ?? fail bb.Stop { code: bb.EXIT_AUTH, message: "the stored login of ${account.name} is damaged; run `bb auth login`" }
+    let app = login_app()? ?? fail bb.Stop { code: bb.EXIT_AUTH, message: "this bb has no app to renew the browser login with; run `bb auth login`" }
+    let grant = ask_for_grant(app, [("grant_type", "refresh_token"), ("refresh_token", old.refresh.clone())])?
+    if latest.token.is_empty() {
+        bb.secrets.store(latest.secret_name(), grant.packed())?
+    } else {
+        for known in mut accounts.accounts {
+            if known.host == account.host && known.name == account.name { known.token = grant.packed() }
+        }
+        bb.account.save_accounts(accounts)?
+    }
+    bb.account.Credential { token: grant.access.clone(), email: "", source: stored.source.clone() }
+}

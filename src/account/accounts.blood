@@ -11,6 +11,8 @@ pub struct Account {
     /// The Jira site's ID, set when its token only works through Atlassian's gateway.
     cloud_id: str = ""
     access_token: bool = false
+    /// Logged in through the browser, so its token is a `bb.api.Grant` that needs renewing.
+    browser: bool = false
     git_protocol: str = "https"
     token: str = ""
 }

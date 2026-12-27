@@ -40,7 +40,7 @@ pub fn git_credential(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         }
     }
     if protocol != "https" || host != bb.HOST { fail bb.silent(1) }
-    let who = bb.account.credential()?
+    let who = bb.api.credential()?
     let user = bb.account.Account { name: "", access_token: who.email.is_empty() }.git_user()
     bb.platform.print("protocol=https\nhost=${bb.HOST}\nusername=$user\npassword=${who.token}\n")?
 }

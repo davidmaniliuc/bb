@@ -73,7 +73,7 @@ pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if !(request.body is .None) && !request.headers.any({ h => h.lower().starts_with("content-type:") }) {
         request.headers.push("Content-Type: application/json")
     }
-    let who = bb.account.credential()?
+    let who = bb.api.credential()?
     let first = true
     if call.on("slurp") { bb.platform.print("[")? }
     while true {

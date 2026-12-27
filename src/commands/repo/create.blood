@@ -72,6 +72,6 @@ priv fn add_readme(repo: bb.repo.Repo, title: str, description: str) needs { bb.
     let bytes = std.bytes.Bytes.new()
     bytes.push_str("message=${bb.api.escaped("Initial commit")}&branch=main&${bb.api.escaped("/README.md")}=${bb.api.escaped(text)}")
     let url = bb.api.url("${repo.api_path()}/src")?
-    let answer = bb.api.send(bb.api.Request { method: "POST", url: url.clone(), headers: ["Content-Type: application/x-www-form-urlencoded"], body: .Text(bytes) }, bb.account.credential()?)?
+    let answer = bb.api.send(bb.api.Request { method: "POST", url: url.clone(), headers: ["Content-Type: application/x-www-form-urlencoded"], body: .Text(bytes) }, bb.api.credential()?)?
     bb.api.check_status(answer, url)?
 }

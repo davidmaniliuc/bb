@@ -1,0 +1,69 @@
+namespace bb.platform
+
+/// Opens `url` in the browser and waits for it to come back to `http://localhost:PORT/callback`
+/// with this `state`. Answers the parameters it brought.
+pub fn browser_answer(url: str, port: u16, state: str) -> Vec<(str, str)> needs { bb.System } fails { bb.Stop } {
+    // Listening starts first, because a browser that is already logged in answers at once.
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) catch {
+        e => fail bb.stop("bb can't listen on port $port, where the browser has to answer; close the program that uses it ($e)")
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true) catch { e => fail bb.io_stop(e) }
+    start_browser(url)?
+    // Five minutes, looking twenty times a second.
+    for _ in 0..6000 {
+        let guest: Option<std.os.Fd> = try std.sys.Net.accept_nonblocking(listener)
+        match move guest {
+            .Some(guest) => {
+                let answer = read_answer(guest, state)
+                std.sys.Net.close_quiet(move guest)
+                if answer is .Some(found) { return found.clone() }
+            },
+            .None => pause(),
+        }
+    }
+    fail bb.stop("the browser didn't answer within five minutes; run the command again")
+}
+
+priv fn pause() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: 50000000 }) }
+
+/// Reads one request and replies to it. `.None` when it isn't the answer being waited for:
+/// browsers also ask for an icon, and open connections they never use.
+priv fn read_answer(guest: std.os.Fd, state: str) -> Option<Vec<(str, str)>> needs { bb.System } {
+    let text = std.bytes.Bytes.new()
+    for _ in 0..40 {
+        try { let _ = std.sys.Net.recv(guest, mut text)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => pause(),
+            _ => return .None,
+        }
+        if std.text.from_utf8_lossy(text.view_of()).contains("\r\n\r\n") || text.len() > 65536 { break }
+    }
+    let first = bb.text.cut(std.text.from_utf8_lossy(text.view_of()), "\r\n").0
+    let answer = read_request_line(first, state)
+    let (status, message) = match answer {
+        .None => ("404 Not Found", "This isn't the page bb is waiting for."),
+        .Some(params) => ("200 OK", if params.any({ p => p.0 == "error" }) { "Bitbucket didn't log you in. Go back to the terminal." } else { "You can close this tab and go back to the terminal." }),
+    }
+    let page = "<!doctype html><meta charset=utf-8><title>bb</title><body style=\"font: 1.1rem system-ui; margin: 4rem\"><p>$message</p>"
+    let reply = "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nConnection: close\r\n\r\n$page"
+    // The answer counts even when the browser has stopped listening.
+    std.sys.Net.send(guest, reply) catch { _ => {} }
+    answer
+}
+
+/// The parameters of `GET /callback?...`, when it carries the right `state`. Without that check
+/// another site could log bb in to somebody else's account.
+pub fn read_request_line(line: str, state: str) -> Option<Vec<(str, str)>> {
+    let words = line.split(" ")
+    if words.len() != 3 || words[0] != "GET" { return .None }
+    let (path, query) = bb.text.cut(words[1], "?")
+    if path != "/callback" { return .None }
+    let out: Vec<(str, str)> = []
+    for pair in (query ?? "").split("&") {
+        let (key, value) = bb.text.cut(pair, "=")
+        let text = ""
+        std.enc.push_percent_decode_form(mut text, value ?? "") catch { _ => return .None }
+        out.push((key, text))
+    }
+    if out.any({ p => p.0 == "state" && p.1 == state }) { .Some(out) } else { .None }
+}
