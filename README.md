@@ -31,6 +31,29 @@ irm https://raw.githubusercontent.com/davidmaniliuc/bb/main/install.ps1 | iex
 
 `bb update` gets the newest release later. The first lines of each script list its settings, such as the version and the folder. bb needs `git` and `curl`, and on a Mac, macOS 15 or later.
 
+### Let an agent set it up
+
+Paste this into your coding agent, from the folder of a repository:
+
+```text
+Set up bb, a command-line tool for Bitbucket and Jira that works like GitHub's gh.
+
+1. If `bb --version` fails, install it.
+   macOS and Linux: curl -fsSL https://raw.githubusercontent.com/davidmaniliuc/bb/main/install.sh | sh
+   Windows, in PowerShell: irm https://raw.githubusercontent.com/davidmaniliuc/bb/main/install.ps1 | iex
+   If bb still isn't found, use the full path that the installer printed, and tell me what to add to my PATH.
+   If bb was already there, run `bb update`.
+2. Install its skill for yourself: bb skill install --agent YOUR_ID --scope user
+   `bb skill install --help` lists the IDs, such as claude-code, codex or cursor. Then read the SKILL.md it installed.
+3. Run `bb auth status`. If Bitbucket or Jira is missing, ask me to run `bb auth login` in a terminal of my own, and wait.
+   Never ask me for a token, and never print one.
+4. If this repository has issues in Jira and `git config bb.jira-project` is empty, ask me for the project's key,
+   then run `git config bb.jira-project KEY`.
+5. Check that `bb pr list` and `bb issue list` work, and tell me what you set up and what is left for me to do.
+```
+
+The agent never sees your tokens: you log in yourself.
+
 ### For AI agents
 
 bb comes with [a skill](skills/bb/SKILL.md) that teaches coding agents to use it:
