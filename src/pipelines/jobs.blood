@@ -1,0 +1,57 @@
+namespace bb.pipelines
+
+/// How many job IDs belong to one run. Bitbucket allows at most 100 steps.
+const JOBS_PER_RUN: u64 = 1000
+
+/// One step of a pipeline. Bitbucket names steps only within their run, so bb numbers them:
+/// job 42003 is the third step of run 42.
+pub struct Job {
+    id: u64
+    run: Run
+    data: std.json.Value
+}
+
+pub fn jobs(run: Run) -> Vec<Job> needs { bb.System } fails { bb.Stop } {
+    let first = (std.num.parse_u64(run.id()) ?? 0) * JOBS_PER_RUN + 1
+    let out: Vec<Job> = []
+    for data in bb.api.pages("${run.path()}/steps?pagelen=100", JOBS_PER_RUN - 1)?.items {
+        out.push(Job { id: first + out.len(), run: run.clone(), data: data.clone() })
+    }
+    out
+}
+
+pub fn load_job(repo: bb.repo.Repo, id: str) -> Job needs { bb.System } fails { bb.Stop } {
+    let number = std.num.parse_u64(id) ?? fail bb.stop("invalid job ID ${bb.text.quoted(id)}")
+    let run = load(repo, "${number / JOBS_PER_RUN}")?
+    for job in jobs(run)? {
+        if job.id == number { return job.clone() }
+    }
+    fail bb.stop("run ${run.id()} has no job $id")
+}
+
+pub fn Job.name(j: Job) -> str {
+    let name = bb.json.text_at(j.data, "name")
+    if name.is_empty() { "Step ${j.id % JOBS_PER_RUN}" } else { name }
+}
+
+pub fn Job.progress(j: Job) -> Progress { read_progress(bb.json.value_at(j.data, "state")) }
+
+pub fn Job.started_at(j: Job) -> str { bb.json.text_at(j.data, "started_on") }
+
+pub fn Job.completed_at(j: Job) -> str { bb.json.text_at(j.data, "completed_on") }
+
+pub fn Job.web_url(j: Job) -> str { "${j.run.web_url()}/steps/${bb.api.escaped(bb.json.text_at(j.data, "uuid"))}" }
+
+/// The commands of its script.
+pub fn Job.commands(j: Job) -> Vec<str> {
+    [bb.json.text_at(command, "name") for command in bb.json.list_at(j.data, "script_commands")]
+}
+
+/// Its whole log, or nothing when it never wrote one.
+pub fn Job.log(j: Job) -> str needs { bb.System } fails { bb.Stop } {
+    let url = bb.api.url("${j.run.path()}/steps/${bb.api.escaped(bb.json.text_at(j.data, "uuid"))}/log")?
+    let answer = bb.api.send(bb.api.Request { url: url.clone() }, bb.account.credential()?)?
+    if answer.status == 404 { return "" }
+    bb.api.check_status(answer, url)?
+    std.text.from_utf8_lossy(answer.body.view_of())
+}

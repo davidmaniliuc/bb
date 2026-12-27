@@ -95,3 +95,19 @@ pub fn ask_secret(question: str) -> str needs { std.sys.Env, std.sys.Stdio, std.
 pub fn told(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
     if std.sys.Stdio.is_tty(1) { print("${styled("✓", "32", 1)} $text\n")? }
 }
+
+/// Lets a person pick one of `options` by its number, and returns its place in the list.
+pub fn choose(question: str, options: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+    for i in 0..options.len() { print("  ${i + 1}. ${options[i]}\n")? }
+    let answer = ask("$question (1-${options.len()})", "1")?
+    let picked = std.num.parse_u64(answer) ?? 0
+    if picked == 0 || picked > options.len() { fail bb.stop("${bb.text.quoted(answer)} isn't one of the choices") }
+    picked - 1
+}
+
+/// Starts a screen that replaces the previous one, on a terminal.
+pub fn refresh_screen(note: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+    if !std.sys.Stdio.is_tty(1) { return }
+    print("\u{1b}[H\u{1b}[2J")?
+    if !note.is_empty() { print("${styled(note, "1", 1)}\n\n")? }
+}

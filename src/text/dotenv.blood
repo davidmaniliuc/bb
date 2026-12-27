@@ -1,0 +1,70 @@
+namespace bb.text
+
+/// Reads a `.env` file: `NAME=value` lines, with `export`, comments and quotes. Text in double
+/// quotes may span lines and hold `\n`. A `$` stays as it is, so secrets arrive unchanged.
+pub fn read_dotenv(text: str) -> Vec<(str, str)> fails { std.Malformed } {
+    let out: Vec<(str, str)> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        i += 1
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("export ") { line = line["export ".len()..].trim() }
+        let (name, value) = cut(line, "=")
+        let rest = (value ?? fail bad_line(i)).trim()
+        name = name.trim()
+        if name.is_empty() || name.contains(" ") { fail bad_line(i) }
+        if !rest.starts_with("\"") && !rest.starts_with("'") {
+            let (before, _) = cut(rest, " #")
+            out.push((name, before.trim()))
+            continue
+        }
+        let quote = rest.byte(0)
+        let body = rest[1..].clone()
+        let end = closing(body, quote)
+        while end is .None {
+            if i >= lines.len() { fail bad_line(i) }
+            body.push("\n")
+            body.push(lines[i])
+            i += 1
+            end = closing(body, quote)
+        }
+        let inner = body[..end ?? 0].clone()
+        out.push((name, if quote == '"' { unescape(inner) } else { inner }))
+    }
+    out
+}
+
+/// Where the quote that opened `body` closes.
+priv fn closing(body: str, quote: u8) -> Option<u64> {
+    let i: u64 = 0
+    while i < body.len() {
+        if body.byte(i) == quote { return .Some(i) }
+        i += if quote == '"' && body.byte(i) == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+priv fn unescape(text: str) -> str {
+    let out = ""
+    let is_escaped = false
+    for c in text.chars() {
+        if is_escaped {
+            is_escaped = false
+            match c {
+                'n' => out.push("\n"),
+                'r' => out.push("\r"),
+                't' => out.push("\t"),
+                _ => std.text.push_char(mut out, c),
+            }
+        } else if c == '\\' {
+            is_escaped = true
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+priv fn bad_line(number: u64) -> std.Malformed { std.Malformed { at: number } }

@@ -788,5 +788,196 @@ class Repos(Work):
             self.assertIn("Instead, ", self.bb("repo", command, "list", code=1).stderr)
 
 
+def pipeline(number=42, state="SUCCESSFUL", kind="default", pattern=None, **more):
+    result = {"name": "COMPLETED", "result": {"name": state}} if state.isupper() else {"name": "IN_PROGRESS", "stage": {"name": "RUNNING"}}
+    return {
+        "uuid": f"{{p{number}}}", "build_number": number, "created_on": "2026-03-10T12:00:00.123Z",
+        "completed_on": "2026-03-10T12:01:05.123Z" if state.isupper() else None, "state": result, "trigger": {"type": "pipeline_trigger_push"},
+        "target": {"type": "pipeline_ref_target", "ref_type": "branch", "ref_name": "main", "commit": {"hash": FULL},
+                   "selector": {"type": kind, "pattern": pattern}}, **more,
+    }
+
+
+def step(name, state="SUCCESSFUL"):
+    return {"uuid": f"{{{name}}}", "name": name, "state": {"name": "COMPLETED", "result": {"name": state}}, "started_on": "2026-03-10T12:00:00Z",
+            "completed_on": "2026-03-10T12:00:30Z", "script_commands": [{"name": "make"}]}
+
+
+YAML = b"""pipelines:
+  default:
+    - step: {script: [make]}
+  custom:
+    deploy:
+      - step: {script: [ship]}
+    "main":
+      - step: {script: [ship]}
+  branches:
+    main:
+      - step: {script: [make]}
+"""
+
+
+class Pipelines(Work):
+    def setUp(self):
+        super().setUp()
+        self.answers["GET", f"{REPO}/pipelines"] = {"values": [pipeline(43, "running", "custom", "deploy"), pipeline(42, "FAILED")], "size": 9}
+        self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42, "FAILED")
+        self.answers["GET", f"{REPO}/pipelines/%7Bp42%7D/steps"] = {"values": [step("Build"), step("Test", "FAILED")]}
+        self.answers["GET", f"{REPO}/commits"] = {"values": [{"hash": FULL, "message": "Fix the cart\n\nwhy"}]}
+        self.answers["GET", f"{REPO}/commit/{FULL}"] = {"hash": FULL, "message": "Fix the cart\n\nwhy"}
+        self.answers["GET", f"{REPO}/refs/branches/main"] = {"target": {"hash": FULL}}
+        self.answers["GET", f"{REPO}/src/{FULL}/bitbucket-pipelines.yml"] = (200, YAML, "text/plain")
+        self.answers["GET", f"{REPO}/pipelines_config"] = {"enabled": True}
+
+    def test_run_list(self):
+        lines = self.bb("run", "list").stdout.splitlines()
+        self.assertTrue(lines[0].startswith("in_progress\t\tFix the cart\tcustom: deploy\tmain\tpush\t43\t"), lines[0])
+        self.assertEqual(lines[1], "completed\tfailure\tFix the cart\tdefault\tmain\tpush\t42\t1m5s\t2026-03-10T12:00:00Z")
+
+    def test_run_list_filters(self):
+        def query(*flags):
+            self.bb("run", "list", *flags)
+            return [s for s in self.server.seen if s["path"].endswith("/pipelines")][-1]["query"]
+        self.assertEqual(query("-b", "dev", "-s", "failure", "-L", "5"),
+                         {"sort": ["-created_on"], "pagelen": ["5"], "target.branch": ["dev"], "status": ["FAILED"]})
+        got = query("-w", "deploy", "-e", "workflow_dispatch", "-u", "@me")
+        self.assertEqual((got["target.selector.type"], got["target.selector.pattern"], got["trigger_type"], got["creator.uuid"]),
+                         (["CUSTOM"], ["deploy"], ["MANUAL"], ["{ana}"]))
+        self.assertIn("could be any of these: branches: main, custom: main", self.bb("run", "list", "-w", "main", code=1).stderr)
+        self.assertIn("could not find any workflows named nope", self.bb("run", "list", "-w", "nope", code=1).stderr)
+        self.assertIn("range of dates", self.bb("run", "list", "--created", "2026-01-01", code=1).stderr)
+
+    def test_every_json_field_works(self):
+        table = (ROOT / "src/cli/command_table.blood").read_text(encoding="utf-8")
+        fields = table.split("\nC\trun view\t")[1].split("\nJ\t")[1].split("\n")[0]
+        got = json.loads(self.bb("run", "view", "42", "--json", fields).stdout)
+        self.assertEqual(sorted(got), sorted(fields.split(",")))
+        self.assertEqual((got["databaseId"], got["conclusion"], got["displayTitle"], got["updatedAt"]), (42, "failure", "Fix the cart", "2026-03-10T12:01:05Z"))
+        self.assertEqual([(j["databaseId"], j["name"], j["conclusion"]) for j in got["jobs"]], [(42001, "Build", "success"), (42002, "Test", "failure")])
+
+    def test_run_view(self):
+        shown = self.bb("run", "view", "42").stdout
+        self.assertTrue(shown.startswith("\nX main default · 42\nTriggered via push about "), shown)
+        self.assertIn("\n\nJOBS\n✓ Build in 30s (ID 42001)\nX Test in 30s (ID 42002)\n\nTo see what failed, try: bb run view 42 --log-failed\n", shown)
+        self.assertIn("✓ Build in 30s (ID 42001)\n    make\n", self.bb("run", "view", "--job", "42001").stdout)
+        self.bb("run", "view", "42", "--exit-status", code=1)
+        self.bb("run", "view", "--job", "42001", "--exit-status")
+        self.assertIn("Could not find any workflow run with ID 7", self.bb("run", "view", "7", code=1).stderr)
+        self.assertIn("run ID required", self.bb("run", "view", code=1).stderr)
+
+    def test_a_mistake_in_the_yaml(self):
+        self.answers["GET", f"{REPO}/pipelines/42"] = {
+            **pipeline(42), "state": {"name": "COMPLETED", "result": {"name": "ERROR", "error": {"message": "Bad YAML"}}}}
+        self.answers["GET", f"{REPO}/pipelines/%7Bp42%7D/steps"] = {"values": []}
+        self.assertIn("workflow file issue.\nBad YAML\n", self.bb("run", "view", "42").stdout)
+
+    def test_run_logs(self):
+        self.answers["GET", f"{REPO}/pipelines/%7Bp42%7D/steps/%7BBuild%7D/log"] = (200, b"+ make\nok\n", "application/octet-stream")
+        self.answers["GET", f"{REPO}/pipelines/%7Bp42%7D/steps/%7BTest%7D/log"] = (307, None, "text/plain", [("Location", f"{self.base}/repositories/acme/shop/downloads/log")])
+        self.answers["GET", f"{REPO}/downloads/log"] = (200, b"boom\n", "text/plain")
+        self.assertEqual(self.bb("run", "view", "42", "--log").stdout, "Build\tUNKNOWN STEP\t+ make\nBuild\tUNKNOWN STEP\tok\nTest\tUNKNOWN STEP\tboom\n")
+        self.assertEqual(self.bb("run", "view", "42", "--log-failed").stdout, "Test\tUNKNOWN STEP\tboom\n")
+        self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42, "running")
+        self.assertIn("run 42 is still in progress", self.bb("run", "view", "42", "--log", code=1).stderr)
+
+    def test_run_watch(self):
+        states = iter(["running", "running", "FAILED"])
+        self.answers["GET", f"{REPO}/pipelines/42"] = lambda _: pipeline(42, next(states))
+        done = self.bb("run", "watch", "42", "-i", "1", "--exit-status", code=1)
+        self.assertEqual(done.stdout.count("JOBS"), 1)
+        self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42)
+        self.assertEqual(self.bb("run", "watch", "42").stdout, "Run default (42) has already completed with 'success'\n")
+
+    def test_run_cancel_and_rerun(self):
+        self.answers["POST", f"{REPO}/pipelines/%7Bp42%7D/stopPipeline"] = (204, None)
+        self.assertIn("that is completed", self.bb("run", "cancel", "42", code=1).stderr)
+        self.answers["POST", f"{REPO}/pipelines"] = (201, pipeline(44))
+        self.bb("run", "rerun", "42")
+        self.assertEqual(self.body(), {"target": pipeline()["target"]})
+        self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42, "FAILED", variables=[{"key": "KEY", "secured": True}])
+        self.assertIn("KEY", self.bb("run", "rerun", "42", code=1).stderr)
+        self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42, "running")
+        self.assertEqual(self.bb("run", "cancel", "42").stdout, "✓ Request to cancel workflow 42 submitted.\n")
+        self.assertIn("still in progress", self.bb("run", "rerun", "42", code=1).stderr)
+
+    def test_workflow_list_and_view(self):
+        self.assertEqual(self.bb("workflow", "list").stdout, "default\tactive\tdefault\nbranches: main\tactive\tbranches: main\n"
+                         "custom: deploy\tactive\tcustom: deploy\ncustom: main\tactive\tcustom: main\n")
+        self.assertIn("custom: deploy - bitbucket-pipelines.yml\nID: custom: deploy\n\nTotal runs 9\nRecent runs\n", self.bb("workflow", "view", "deploy").stdout)
+        self.assertEqual(self.bb("workflow", "view", "deploy", "--yaml").stdout, YAML.decode())
+        self.answers["GET", f"{REPO}/pipelines_config"] = {"enabled": False}
+        self.assertEqual(self.bb("workflow", "list").stdout, "")
+        self.assertIn("default\tdisabled_manually\t", self.bb("workflow", "list", "--all").stdout)
+
+    def test_workflow_run(self):
+        self.answers["POST", f"{REPO}/pipelines"] = (201, pipeline(44))
+        (self.repo / "note").write_text("from a file")
+        self.assertEqual(self.bb("workflow", "run", "deploy", "-f", "A=@note", "-F", "B=@note").stdout, "https://bitbucket.org/acme/shop/pipelines/results/44\n")
+        self.assertEqual(self.body(), {
+            "target": {"type": "pipeline_ref_target", "ref_type": "branch", "ref_name": "main", "selector": {"type": "custom", "pattern": "deploy"}},
+            "variables": [{"key": "A", "value": "@note"}, {"key": "B", "value": "from a file"}]})
+        self.bb("workflow", "run", "default", "--json", stdin='{"N": 1}')
+        self.assertEqual((self.body()["target"]["selector"], self.body()["variables"]), ({"type": "default"}, [{"key": "N", "value": "1"}]))
+        self.answers["GET", f"{REPO}/refs/tags/v1"] = {"target": {"hash": FULL}}
+        self.bb("workflow", "run", "deploy", "--ref", "v1")
+        self.assertEqual(self.body()["target"]["ref_type"], "tag")
+
+    def test_workflow_switch(self):
+        self.answers["PUT", f"{REPO}/pipelines_config"] = {"enabled": False}
+        self.assertIn("for the whole repository", self.bb("workflow", "disable", "deploy", code=1).stderr)
+        self.assertEqual(self.server.seen, [])
+        self.bb("workflow", "disable", "bitbucket-pipelines.yml")
+        self.assertEqual(self.body(), {"enabled": False})
+
+    def test_caches(self):
+        path = f"{REPO}/pipelines-config/caches"
+        self.answers["GET", path] = {"values": [
+            {"uuid": "{c1}", "name": "node", "file_size_bytes": 2048, "created_on": "2026-03-10T12:00:00Z"},
+            {"uuid": "{c2}", "name": "pip", "file_size_bytes": 5, "created_on": "2026-03-11T12:00:00Z"}]}
+        self.assertEqual(self.bb("cache", "list").stdout, "{c2}\tpip\t5 B\t2026-03-11T12:00:00Z\t\n{c1}\tnode\t2.00 KiB\t2026-03-10T12:00:00Z\t\n")
+        self.assertEqual(self.bb("cache", "list", "-S", "size_in_bytes", "-k", "n", "--json", "id,sizeInBytes").stdout, '[{"id":"{c1}","sizeInBytes":2048}]\n')
+        for uuid in ("c1", "c2"):
+            self.answers["DELETE", f"{path}/%7B{uuid}%7D"] = (204, None)
+        self.bb("cache", "delete", "node")
+        self.assertEqual(self.last()["path"].rsplit("/", 1)[1], "%7Bc1%7D")
+        self.assertIn("Could not find a cache", self.bb("cache", "delete", "nope", code=1).stderr)
+        self.bb("cache", "delete", "--all")
+        self.answers["GET", path] = {"values": []}
+        self.assertIn("No caches to delete", self.bb("cache", "delete", "--all", code=1).stderr)
+        self.bb("cache", "delete", "--all", "--succeed-on-no-caches")
+
+    def test_variables_and_secrets(self):
+        path = f"{REPO}/pipelines_config/variables"
+        self.answers["GET", path] = {"values": [{"uuid": "{v1}", "key": "REGION", "value": "eu", "secured": False}, {"uuid": "{v2}", "key": "KEY", "secured": True}]}
+        self.answers["POST", path] = self.answers["PUT", f"{path}/%7Bv1%7D"] = self.answers["PUT", f"{path}/%7Bv2%7D"] = {}
+        self.assertEqual(self.bb("variable", "list").stdout, "REGION\teu\t\n")
+        self.assertEqual(self.bb("secret", "list").stdout, "KEY\t\n")
+        self.assertEqual(self.bb("variable", "get", "REGION").stdout, "eu\n")
+        self.assertIn("variable KEY was not found", self.bb("variable", "get", "KEY", code=1).stderr)
+        self.bb("variable", "set", "REGION", "-b", "us")
+        self.assertEqual((self.last()["method"], self.body()), ("PUT", {"key": "REGION", "value": "us", "secured": False}))
+        self.assertIn("KEY is a secret", self.bb("variable", "set", "KEY", "-b", "x", code=1).stderr)
+        self.bb("secret", "set", "NEW", stdin="s3cret\n")
+        self.assertEqual((self.last()["method"], self.body()), ("POST", {"key": "NEW", "value": "s3cret", "secured": True}))
+        self.bb("secret", "set", "-f", "-", stdin="A=1\nB='two $x'\n")
+        self.assertEqual(self.body(), {"key": "B", "value": "two $x", "secured": True})
+        self.assertIn("can't name a variable", self.bb("variable", "set", "a-b", "-b", "x", code=1).stderr)
+        self.answers["DELETE", f"{path}/%7Bv2%7D"] = (204, None)
+        self.assertIn("has none by that name", self.bb("variable", "delete", "KEY", code=1).stderr)
+        self.bb("secret", "delete", "KEY")
+
+    def test_variables_elsewhere(self):
+        self.answers["GET", f"{REPO}/environments"] = {"values": [{"uuid": "{e1}", "name": "Production"}]}
+        self.answers["GET", f"{REPO}/deployments_config/environments/%7Be1%7D/variables"] = {"values": [{"uuid": "{v}", "key": "A", "value": "1"}]}
+        self.answers["GET", "/workspaces/acme/pipelines-config/variables"] = {"values": [{"uuid": "{v}", "key": "W", "value": "2"}]}
+        self.assertEqual(self.bb("variable", "list", "-e", "production").stdout, "A\t1\t\n")
+        self.assertEqual(self.bb("variable", "list", "-o", "acme").stdout, "W\t2\t\n")
+        self.assertIn('no environment called "x"; it has: Production', self.bb("variable", "list", "-e", "x", code=1).stderr)
+
+    def test_missing_commands_say_what_to_do(self):
+        for command in ("delete", "download"):
+            self.assertIn("Instead, ", self.bb("run", command, "42", code=1).stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

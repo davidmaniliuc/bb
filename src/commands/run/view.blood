@@ -1,0 +1,125 @@
+namespace bb.commands.run
+
+pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    if call.on("web") && call.on("log") { fail bb.misuse("specify only one of --web or --log") }
+    if call.on("log") && call.on("log-failed") { fail bb.misuse("specify only one of --log or --log-failed") }
+    let repo = bb.repo.base_repo(call)?
+    let only: Option<bb.pipelines.Job> = .None
+    let run = if call.text("job") is .Some(id) {
+        if !call.args.is_empty() { bb.platform.warn("both run and job IDs specified; ignoring run ID") }
+        let job = bb.pipelines.load_job(repo, id)?
+        only = .Some(job.clone())
+        job.run.clone()
+    } else {
+        bb.pipelines.chosen(call, repo, false)?
+    }
+    if wanted is .Some(fields) {
+        if fields.contains("displayTitle") { run = titled(run)? }
+        return bb.output.print_json(run.export(fields)?, call)?
+    }
+    if call.on("web") { return bb.platform.open_browser(if only is .Some(job) { job.web_url() } else { run.web_url() })? }
+    let jobs: Vec<bb.pipelines.Job> = if only is .Some(job) { [job.clone()] } else { bb.pipelines.jobs(run)? }
+    let progress = if only is .Some(job) { job.progress() } else { run.progress() }
+    if call.on("log") || call.on("log-failed") {
+        if !progress.is_done() {
+            fail bb.stop("${if only is .Some(job) { "job ${job.id}" } else { "run ${run.id()}" }} is still in progress; logs will be available when it is complete")
+        }
+        for job in jobs {
+            if call.on("log") || job.progress().is_failure() { print_log(job)? }
+        }
+    } else {
+        bb.platform.print("\n")?
+        show_header(run)?
+        if jobs.is_empty() && progress.is_failure() {
+            bb.platform.print("${bb.platform.styled("X", "31", 1)} ${bb.platform.styled("This run likely failed because of a workflow file issue.", "1", 1)}\n")?
+            if !run.error().is_empty() { bb.platform.print("${run.error()}\n")? }
+            bb.platform.print("\nFor more information, see: ${bb.platform.styled(run.web_url(), "1", 1)}\n")?
+        } else {
+            if only.is_none() { bb.platform.print("${bb.platform.styled("JOBS", "1", 1)}\n")? }
+            show_jobs(jobs, call.on("verbose") || only.is_some())?
+            bb.platform.print("\n${advice(run, jobs, only.is_some())}\n${bb.platform.styled("View this run on Bitbucket: ${run.web_url()}", "90", 1)}\n")?
+        }
+    }
+    if call.on("exit-status") && progress.is_failure() { fail bb.silent(1) }
+}
+
+/// `run` with its commit's message as the title.
+priv fn titled(run: bb.pipelines.Run) -> bb.pipelines.Run needs { bb.System } fails { bb.Stop } {
+    let out = run.clone()
+    if run.commit().is_empty() { return out }
+    let commit = bb.api.call("GET", "${run.repo.api_path()}/commit/${bb.api.escaped(run.commit())}", .None)?
+    out.title = bb.text.cut(bb.json.text_at(commit, "message"), "\n").0
+    out
+}
+
+/// Each line after its job's name, as gh does. Bitbucket doesn't split a log by command, which is
+/// what gh's second column is for, so that says what gh itself says then.
+priv fn print_log(job: bb.pipelines.Job) needs { bb.System } fails { bb.Stop } {
+    let out = ""
+    for line in job.log()?.lines() { out.push("${job.name()}\tUNKNOWN STEP\t$line\n") }
+    bb.platform.print(out)?
+}
+
+priv fn show_header(run: bb.pipelines.Run) needs { bb.System } fails { bb.Stop } {
+    let (mark, style) = run.progress().mark()
+    let number = run.pull_request()
+    let pull = if number.is_empty() { "" } else { " ${run.repo.full_name()}#$number" }
+    let when = bb.text.ago(run.started_at(), std.sys.Clock.wall())
+    bb.platform.print("${bb.platform.styled(mark, style, 1)} ${bb.platform.styled(run.branch(), "1", 1)} ${run.definition().name()}$pull · ${bb.platform.styled(run.id(), "36", 1)}\nTriggered via ${run.event()} $when\n\n")?
+}
+
+priv fn show_jobs(jobs: Vec<bb.pipelines.Job>, with_commands: bool) needs { bb.System } fails { bb.Stop } {
+    for job in jobs {
+        let (mark, style) = job.progress().mark()
+        let took = bb.text.elapsed(job.started_at(), job.completed_at())
+        bb.platform.print("${bb.platform.styled(mark, style, 1)} ${bb.platform.styled(job.name(), "1", 1)}${if took.is_empty() { "" } else { " in $took" }} (ID ${bb.platform.styled("${job.id}", "36", 1)})\n")?
+        if with_commands {
+            for command in job.commands() { bb.platform.print("    ${bb.text.one_line(command)}\n")? }
+        }
+    }
+}
+
+priv fn advice(run: bb.pipelines.Run, jobs: Vec<bb.pipelines.Job>, is_one: bool) -> str {
+    if is_one {
+        let job = jobs[0].clone()
+        return if job.progress().is_failure() {
+            "To see the logs for the failed steps, try: bb run view --log-failed --job=${job.id}"
+        } else {
+            "To see the full job log, try: bb run view --log --job=${job.id}"
+        }
+    }
+    if run.progress().is_failure() { return "To see what failed, try: bb run view ${run.id()} --log-failed" }
+    if jobs.len() == 1 { return "For more information about the job, try: bb run view --job=${jobs[0].id}" }
+    "For more information about a job, try: bb run view --job=<job-id>"
+}
+
+pub fn watch(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let interval = std.num.parse_i64(call.text("interval") ?? "3") ?? 0
+    if interval <= 0 || interval > 86400 { fail bb.misuse("could not parse interval: ${bb.text.quoted(call.text("interval") ?? "")}") }
+    let repo = bb.repo.base_repo(call)?
+    let run = bb.pipelines.chosen(call, repo, true)?
+    let name = bb.platform.styled(run.definition().name(), "1", 1)
+    let id = bb.platform.styled(run.id(), "36", 1)
+    if run.progress().is_done() {
+        bb.platform.print("Run $name ($id) has already completed with '${run.progress().conclusion}'\n")?
+    } else {
+        loop {
+            run = bb.pipelines.load(repo, run.id())?
+            let is_last = run.progress().is_done()
+            bb.platform.refresh_screen(if is_last { "" } else { "Refreshing run status every $interval seconds. Press Ctrl+C to quit." })?
+            if is_last || std.sys.Stdio.is_tty(1) {
+                show_header(run)?
+                bb.platform.print("${bb.platform.styled("JOBS", "1", 1)}\n")?
+                let jobs = bb.pipelines.jobs(run)?
+                if call.on("compact") { jobs.retain({ j => !(j.progress().conclusion is "success" | "skipped") }) }
+                show_jobs(jobs, false)?
+            }
+            if is_last { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: interval * 1000000000 })
+        }
+        let (mark, style) = run.progress().mark()
+        if std.sys.Stdio.is_tty(1) { bb.platform.print("\n${bb.platform.styled(mark, style, 1)} Run $name ($id) completed with '${run.progress().conclusion}'\n")? }
+    }
+    if call.on("exit-status") && run.progress().conclusion != "success" { fail bb.silent(1) }
+}

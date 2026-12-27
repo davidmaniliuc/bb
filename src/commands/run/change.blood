@@ -1,0 +1,25 @@
+namespace bb.commands.run
+
+pub fn cancel(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let run = bb.pipelines.chosen(call, bb.repo.base_repo(call)?, true)?
+    if run.progress().is_done() { fail bb.stop("Cannot cancel a workflow run that is completed") }
+    let _ = bb.api.call("POST", "${run.path()}/stopPipeline", .None)?
+    bb.platform.print("${bb.platform.styled("✓", "32", 1)} Request to cancel workflow ${run.id()} submitted.\n")?
+}
+
+/// Starts the same pipeline on the same commit again, which is a new run on Bitbucket.
+pub fn rerun(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let repo = bb.repo.base_repo(call)?
+    if call.args.is_empty() && !bb.platform.can_prompt() { fail bb.misuse("`<run-id>` or `--job` required when not running interactively") }
+    let run = bb.pipelines.chosen(call, repo, false)?
+    if !run.progress().is_done() { fail bb.stop("run ${run.id()} cannot be rerun; it is still in progress") }
+    let secured = [bb.json.text_at(v, "key") for v in bb.json.list_at(run.data, "variables") if bb.json.text_at(v, "secured") == "true"]
+    if !secured.is_empty() {
+        fail bb.stop("run ${run.id()} was started with secured variables, whose values Bitbucket doesn't give back: ${std.text.join(secured, ", ")}.\nStart it again with `bb workflow run` and `-f`.")
+    }
+    let request: Vec<(str, std.json.Value)> = [("target", bb.json.value_at(run.data, "target"))]
+    let variables = bb.json.list_at(run.data, "variables")
+    if !variables.is_empty() { request.push(("variables", bb.json.array(variables))) }
+    let new = bb.pipelines.Run { repo: repo.clone(), data: bb.api.call("POST", "${repo.api_path()}/pipelines", .Some(bb.json.object(request)))? }
+    bb.platform.told("Requested rerun of run ${bb.platform.styled(run.id(), "36", 1)}, as run ${bb.platform.styled(new.id(), "36", 1)}")?
+}

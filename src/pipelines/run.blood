@@ -1,0 +1,144 @@
+/// Bitbucket Pipelines, under the names gh gives GitHub Actions: a run is a pipeline, a job is
+/// one of its steps, and a workflow is a definition in `bitbucket-pipelines.yml`.
+namespace bb.pipelines
+
+pub const FILE: str = "bitbucket-pipelines.yml"
+
+/// One run. Its ID is Bitbucket's build number.
+pub struct Run {
+    repo: bb.repo.Repo
+    data: std.json.Value
+    /// The message of the commit it ran on, when known.
+    title: str = ""
+}
+
+/// Where a run or a job stands, in GitHub's words.
+pub struct Progress {
+    status: str
+    /// Empty until `status` is `completed`.
+    conclusion: str = ""
+}
+
+pub fn Progress.is_done(p: Progress) -> bool { p.status == "completed" }
+
+pub fn Progress.is_failure(p: Progress) -> bool { p.conclusion is "failure" | "timed_out" | "startup_failure" | "action_required" }
+
+/// The mark that stands for it, and its color.
+pub fn Progress.mark(p: Progress) -> (str, str) {
+    if !p.is_done() { return ("*", "33") }
+    match p.conclusion {
+        "success" => ("✓", "32"),
+        "skipped" => ("-", "90"),
+        _ => ("X", "31"),
+    }
+}
+
+/// Reads the `state` of a pipeline or of a step.
+pub fn read_progress(state: std.json.Value) -> Progress {
+    match bb.json.text_at(state, "name") {
+        "COMPLETED" => Progress { status: "completed", conclusion: match bb.json.text_at(state, "result.name") {
+            "SUCCESSFUL" => "success",
+            "ERROR" => "startup_failure",
+            "STOPPED" => "cancelled",
+            "EXPIRED" => "timed_out",
+            "NOT_RUN" => "skipped",
+            _ => "failure",
+        } },
+        "IN_PROGRESS" => Progress { status: if bb.json.text_at(state, "stage.name") is "PAUSED" | "HALTED" { "waiting" } else { "in_progress" } },
+        _ => Progress { status: "queued" },
+    }
+}
+
+pub fn Run.id(r: Run) -> str { bb.json.text_at(r.data, "build_number") }
+
+pub fn Run.path(r: Run) -> str { "${r.repo.api_path()}/pipelines/${bb.api.escaped(bb.json.text_at(r.data, "uuid"))}" }
+
+pub fn Run.web_url(r: Run) -> str { "${r.repo.web_url()}/pipelines/results/${r.id()}" }
+
+pub fn Run.progress(r: Run) -> Progress { read_progress(bb.json.value_at(r.data, "state")) }
+
+/// What went wrong before any job started, such as a mistake in the YAML.
+pub fn Run.error(r: Run) -> str { bb.json.text_at(r.data, "state.result.error.message") }
+
+pub fn Run.branch(r: Run) -> str {
+    let name = bb.json.text_at(r.data, "target.ref_name")
+    if name.is_empty() { bb.json.text_at(r.data, "target.source") } else { name }
+}
+
+pub fn Run.commit(r: Run) -> str { bb.json.text_at(r.data, "target.commit.hash") }
+
+pub fn Run.started_at(r: Run) -> str { bb.json.text_at(r.data, "created_on") }
+
+pub fn Run.definition(r: Run) -> Definition {
+    let kind = bb.json.text_at(r.data, "target.selector.type")
+    if kind.is_empty() || kind == "default" { return Definition { kind: "default" } }
+    Definition { kind, pattern: bb.json.text_at(r.data, "target.selector.pattern") }
+}
+
+/// The pull request it ran for, or an empty string.
+pub fn Run.pull_request(r: Run) -> str { bb.json.text_at(r.data, "target.pullrequest.id") }
+
+/// What started it, as a GitHub event.
+pub fn Run.event(r: Run) -> str {
+    if !r.pull_request().is_empty() { return "pull_request" }
+    let kind = bb.json.text_at(r.data, "trigger.type")
+    if kind.ends_with("manual") { return "workflow_dispatch" }
+    if kind.contains("schedule") { return "schedule" }
+    if kind.contains("parent") { return "workflow_run" }
+    "push"
+}
+
+/// What it is about: its pull request's title, its commit's, or the commit itself.
+pub fn Run.shown_title(r: Run) -> str {
+    let title = bb.json.text_at(r.data, "target.pullrequest.title")
+    if !title.is_empty() { return title }
+    if !r.title.is_empty() { return r.title.clone() }
+    let commit = r.commit()
+    commit[..std.num.min(commit.len(), 12)].clone()
+}
+
+pub fn load(repo: bb.repo.Repo, id: str) -> Run needs { bb.System } fails { bb.Stop } {
+    let _ = std.num.parse_u64(id) catch { _ => fail bb.stop("invalid run-id ${bb.text.quoted(id)}") }
+    let path = "${repo.api_path()}/pipelines/$id"
+    let answer = bb.api.send_json("GET", path, .None)?
+    if answer.status == 404 { fail bb.stop("Could not find any workflow run with ID $id") }
+    bb.api.check_status(answer, bb.api.url(path)?)?
+    Run { repo: repo.clone(), data: answer.json() }
+}
+
+/// The newest runs that match `params`, and how many there are in all.
+pub fn list(repo: bb.repo.Repo, params: Vec<(str, str)>, limit: u64) -> (Vec<Run>, u64) needs { bb.System } fails { bb.Stop } {
+    let all: Vec<(str, str)> = [("sort", "-created_on"), ("pagelen", "${std.num.min(limit, 100)}")]
+    for param in params { all.push(param.clone()) }
+    let page = bb.api.pages(bb.api.with_query("${repo.api_path()}/pipelines", all), limit)?
+    let runs = [Run { repo: repo.clone(), data: data.clone() } for data in page.items]
+    add_titles(repo, mut runs)?
+    (runs, page.total)
+}
+
+/// Bitbucket names only the commit, so the messages come from the repository's latest commits,
+/// all in one request. An older commit keeps its hash as the title.
+priv fn add_titles(repo: bb.repo.Repo, mut runs: Vec<Run>) needs { bb.System } fails { bb.Stop } {
+    if runs.is_empty() { return }
+    let commits = bb.api.pages("${repo.api_path()}/commits?pagelen=100", 100)?.items
+    for i in 0..runs.len() {
+        let hash = runs[i].commit()
+        if hash.is_empty() { continue }
+        for commit in commits {
+            if bb.json.text_at(commit, "hash").starts_with(hash) { runs[i].title = bb.text.cut(bb.json.text_at(commit, "message"), "\n").0 }
+        }
+    }
+}
+
+/// The run named by the command's first argument, or one a person picks.
+pub fn chosen(call: bb.cli.Call, repo: bb.repo.Repo, unfinished_only: bool) -> Run needs { bb.System } fails { bb.Stop } {
+    if !call.args.is_empty() { return load(repo, call.args[0])? }
+    if !bb.platform.can_prompt() { fail bb.misuse("run ID required when not running interactively") }
+    let (runs, _) = list(repo, [], 10)?
+    if unfinished_only { runs.retain({ r => !r.progress().is_done() }) }
+    if runs.is_empty() { fail bb.stop(if unfinished_only { "found no in progress runs" } else { "no runs found" }) }
+    let place = bb.platform.choose("Select a workflow run", [
+        "${run.progress().mark().0} ${run.shown_title()}, ${run.definition().name()} [${run.branch()}] ${run.id()}" for run in runs
+    ])?
+    runs[place].clone()
+}

@@ -16,7 +16,7 @@ pub fn print_jq(json: str, filter: str) needs { std.sys.Env, std.sys.Stdio, std.
     if code != 0 { fail bb.silent(1) }
 }
 
-/// The exporter flags of a command: which JSON fields were asked for, if any.
+/// The exporter flags of a command: which JSON fields were asked for, if any, sorted as gh prints them.
 pub fn json_wanted(command: bb.cli.Command, call: bb.cli.Call) -> Option<Vec<str>> fails { bb.Stop } {
     if !call.given("json") {
         if call.given("jq") { fail bb.stop("cannot use `--jq` without specifying `--json`") }
@@ -29,7 +29,12 @@ pub fn json_wanted(command: bb.cli.Command, call: bb.cli.Call) -> Option<Vec<str
             fail bb.stop("Unknown JSON field: ${bb.text.quoted(field)}\nAvailable fields:\n  ${std.text.join(command.json_fields, "\n  ")}")
         }
     }
-    .Some(fields)
+    fields.sort()
+    let once: Vec<str> = []
+    for field in fields {
+        if !once.contains(field) { once.push(field.clone()) }
+    }
+    .Some(once)
 }
 
 /// Prints `value` as `--json` output, through `--jq` when it was given.

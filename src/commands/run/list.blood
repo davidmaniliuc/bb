@@ -1,0 +1,94 @@
+/// `bb run`: gh's workflow run commands, over Bitbucket Pipelines.
+namespace bb.commands.run
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "20") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    let wanted = bb.output.json_wanted(command, call)?
+    let params: Vec<(str, str)> = []
+    if call.text("branch") is .Some(branch) { params.push(("target.branch", branch)) }
+    if call.text("commit") is .Some(commit) { params.push(("target.commit.hash", commit)) }
+    if call.text("status") is .Some(status) {
+        for name in statuses(status)? { params.push(("status", name.clone())) }
+    }
+    if call.text("event") is .Some(event) { params.push(event_filter(event)?) }
+    let repo = bb.repo.base_repo(call)?
+    if call.text("user") is .Some(user) { params.push(("creator.uuid", bb.pulls.find_people(repo.workspace, [user])?[0].clone())) }
+    if call.text("workflow") is .Some(name) {
+        for param in definition(repo, name)?.filters() { params.push(param.clone()) }
+    }
+    let (runs, _) = bb.pipelines.list(repo, params, limit)?
+    if wanted is .Some(fields) {
+        let out: Vec<std.json.Value> = []
+        for run in runs { out.push(run.export(fields)?) }
+        return bb.output.print_json(bb.json.array(out), call)?
+    }
+    if runs.is_empty() {
+        if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("no runs found") }
+        return
+    }
+    let table = bb.output.Table { headers: ["status", "title", "workflow", "branch", "event", "id", "elapsed", "age"] }
+    for run in runs {
+        let row = progress_cells(run.progress())
+        for cell in [
+            bb.output.Cell { text: run.shown_title(), style: "1" },
+            bb.output.plain(run.definition().name()),
+            bb.output.Cell { text: run.branch(), style: "1" },
+            bb.output.plain(run.event()),
+            bb.output.Cell { text: run.id(), style: "36" },
+            bb.output.plain(elapsed(run)),
+            bb.output.time_cell(run.started_at()),
+        ] { row.push(cell.clone()) }
+        table.rows.push(row)
+    }
+    bb.output.print_table(table)?
+}
+
+/// The pipeline called `name`. A full name needs no look at the YAML, so it also finds the runs
+/// of one that was removed.
+priv fn definition(repo: bb.repo.Repo, name: str) -> bb.pipelines.Definition needs { bb.System } fails { bb.Stop } {
+    let (kind, pattern) = bb.text.cut(name, ": ")
+    if name == "default" { return bb.pipelines.Definition { kind } }
+    if pattern is .Some(pattern) { return bb.pipelines.Definition { kind, pattern } }
+    bb.pipelines.find_definition(bb.pipelines.read_definitions(bb.pipelines.read_file(repo, "")?)?, name)?
+}
+
+/// A mark for a person; the status and the conclusion, in two columns, for a script.
+pub fn progress_cells(progress: bb.pipelines.Progress) -> Vec<bb.output.Cell> needs { std.sys.Stdio } {
+    let (mark, style) = progress.mark()
+    if std.sys.Stdio.is_tty(1) { return [bb.output.Cell { text: mark, style }] }
+    [bb.output.plain(progress.status), bb.output.plain(progress.conclusion)]
+}
+
+pub fn elapsed(run: bb.pipelines.Run) -> str needs { std.sys.Clock } {
+    let end = bb.json.text_at(run.data, "completed_on")
+    let shown = bb.text.elapsed(run.started_at(), if end.is_empty() { std.time.format_rfc3339(std.sys.Clock.wall()) } else { end })
+    if shown.is_empty() { "0s" } else { shown }
+}
+
+/// Bitbucket's names for one of gh's statuses.
+priv fn statuses(status: str) -> Vec<str> fails { bb.Stop } {
+    match status {
+        "queued" | "pending" | "requested" => ["PENDING", "PARSING"],
+        "in_progress" => ["BUILDING"],
+        "waiting" | "action_required" => ["PAUSED", "HALTED"],
+        "completed" => ["PASSED", "FAILED", "ERROR", "STOPPED"],
+        "success" => ["PASSED"],
+        "failure" => ["FAILED"],
+        "startup_failure" => ["ERROR"],
+        "cancelled" => ["STOPPED"],
+        "neutral" | "skipped" | "stale" | "timed_out" => fail bb.stop("Bitbucket can't filter runs by the status $status"),
+        _ => fail bb.misuse("invalid argument ${bb.text.quoted(status)} for \"-s, --status\" flag: valid values are {queued|completed|in_progress|requested|waiting|pending|action_required|cancelled|failure|neutral|skipped|stale|startup_failure|success|timed_out}"),
+    }
+}
+
+priv fn event_filter(event: str) -> (str, str) fails { bb.Stop } {
+    match event {
+        "push" => ("trigger_type", "PUSH"),
+        "workflow_dispatch" => ("trigger_type", "MANUAL"),
+        "schedule" => ("trigger_type", "SCHEDULED"),
+        "workflow_run" => ("trigger_type", "PARENT_STEP"),
+        "pull_request" => ("target.selector.type", "PULLREQUESTS"),
+        _ => fail bb.stop("Bitbucket has no event $event; use push, pull_request, schedule, workflow_dispatch or workflow_run"),
+    }
+}

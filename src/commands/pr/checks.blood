@@ -34,19 +34,6 @@ priv fn Check.field(c: Check, name: str) -> std.json.Value {
     }
 }
 
-/// How long it ran, as Go writes a duration: `1h2m3s`.
-priv fn Check.elapsed(c: Check) -> str {
-    let from = std.time.parse_rfc3339(c.started_at) catch { _ => return "" }
-    let to = std.time.parse_rfc3339(c.completed_at) catch { _ => return "" }
-    let seconds = (to.ns - from.ns) / 1000000000
-    if seconds <= 0 { return "" }
-    let out = ""
-    if seconds >= 3600 { out.push("${seconds / 3600}h") }
-    if seconds >= 60 { out.push("${seconds / 60 % 60}m") }
-    out.push("${seconds % 60}s")
-    out
-}
-
 pub fn read_checks(pull: bb.pulls.PullRequest) -> Vec<Check> needs { bb.System } fails { bb.Stop } {
     let out: Vec<Check> = []
     for status in pull.statuses()? {
@@ -87,18 +74,12 @@ pub fn checks(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fa
         let found = read_checks(pull)?
         if found.is_empty() { fail bb.stop("no checks reported on the '${pull.head()}' branch") }
         if wanted is .Some(fields) {
-            let names = fields.clone()
-            names.sort()
-            return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), check.field(name)) for name in names]) for check in found]), call)?
+            return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), check.field(name)) for name in fields]) for check in found]), call)?
         }
         let failed = count(found, "fail")
         let pending = count(found, "pending")
         let is_last = !watching || pending == 0 || (call.on("fail-fast") && failed > 0)
-        if watching && std.sys.Stdio.is_tty(1) {
-            // Clears the screen, so each refresh replaces the last.
-            bb.platform.print("\u{1b}[H\u{1b}[2J")?
-            if !is_last { bb.platform.print("${bb.platform.styled("Refreshing checks status every $interval seconds. Press Ctrl+C to quit.", "1", 1)}\n\n")? }
-        }
+        if watching { bb.platform.refresh_screen(if is_last { "" } else { "Refreshing checks status every $interval seconds. Press Ctrl+C to quit." })? }
         if is_last || std.sys.Stdio.is_tty(1) { show_checks(found)? }
         if is_last {
             if failed > 0 { fail bb.silent(1) }
@@ -132,7 +113,7 @@ priv fn show_checks(checks: Vec<Check>) needs { bb.System } fails { bb.Stop } {
             "pending" => ("*", "33"),
             _ => ("-", "90"),
         }
-        let elapsed = check.elapsed()
+        let elapsed = bb.text.elapsed(check.started_at, check.completed_at)
         table.rows.push(if tty {
             [bb.output.Cell { text: mark, style }, bb.output.plain(check.name), bb.output.plain(check.description), bb.output.plain(elapsed), bb.output.plain(check.link)]
         } else {

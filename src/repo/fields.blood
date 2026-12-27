@@ -3,10 +3,8 @@ namespace bb.repo
 /// The repository in `data` as `--json` shows it: the wanted fields under gh's names, sorted.
 pub fn export(data: std.json.Value, wanted: Vec<str>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
     let members: Vec<(str, std.json.Value)> = []
-    let names = wanted.clone()
-    names.sort()
-    for name in names {
-        if !members.any({ m => m.0 == name }) { members.push((name.clone(), field(data, name)?)) }
+    for name in wanted {
+        members.push((name.clone(), field(data, name)?))
     }
     bb.json.object(members)
 }

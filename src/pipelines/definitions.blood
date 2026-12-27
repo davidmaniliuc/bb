@@ -1,0 +1,83 @@
+namespace bb.pipelines
+
+/// A pipeline of `bitbucket-pipelines.yml`: the default one, or `kind` and the branch, tag or
+/// name under it.
+@derive(std.Eq)
+pub struct Definition {
+    kind: str
+    pattern: str = ""
+}
+
+/// Its name as Bitbucket's website shows it: `default`, `custom: deploy`, `branches: main`.
+pub fn Definition.name(d: Definition) -> str {
+    if d.kind == "default" { "default" } else { "${d.kind}: ${d.pattern}" }
+}
+
+/// The filters that keep only its runs.
+pub fn Definition.filters(d: Definition) -> Vec<(str, str)> {
+    let kind = match d.kind {
+        "branches" => "BRANCH",
+        "tags" => "TAG",
+        "custom" => "CUSTOM",
+        "pull-requests" => "PULLREQUESTS",
+        _ => return [("target.selector.type", "DEFAULT")],
+    }
+    [("target.selector.type", kind), ("target.selector.pattern", d.pattern.clone())]
+}
+
+/// The YAML file at `ref`, or at the main branch when that is empty.
+pub fn read_file(repo: bb.repo.Repo, ref: str) -> str needs { bb.System } fails { bb.Stop } {
+    let commit = bb.repo.resolve_ref(repo, ref)?
+    let url = bb.api.url(repo.source_path(commit, FILE))?
+    let answer = bb.api.send(bb.api.Request { url: url.clone() }, bb.account.credential()?)?
+    if answer.status == 404 {
+        fail bb.stop(if ref.is_empty() { "could not find workflow file $FILE, try specifying a branch or tag using `--ref`" } else { "could not find workflow file $FILE on $ref, try specifying a different ref" })
+    }
+    bb.api.check_status(answer, url)?
+    std.text.from_utf8_lossy(answer.body.view_of())
+}
+
+/// The pipelines that `text`, a `bitbucket-pipelines.yml`, defines.
+pub fn read_definitions(text: str) -> Vec<Definition> fails { bb.Stop } {
+    let doc = yaml.parse(text) catch { _ => fail bb.stop("$FILE isn't valid YAML") }
+    let out: Vec<Definition> = []
+    let .Some(root) = doc.root_id() else { return out }
+    let .Some(all) = doc.get(root, "pipelines") else { return out }
+    for kind in ["default", "branches", "pull-requests", "tags", "custom"] {
+        let .Some(under) = doc.get(all, kind) else { continue }
+        if kind == "default" {
+            out.push(Definition { kind: kind.clone() })
+            continue
+        }
+        // Children alternate between a key and its value.
+        let is_key = true
+        let next = doc.first_child(under)
+        while next is .Some(node) {
+            if is_key { out.push(Definition { kind: kind.clone(), pattern: doc.as_str(node) ?? "" }) }
+            is_key = !is_key
+            next = doc.next_child(under, node)
+        }
+    }
+    out
+}
+
+/// The definition a person means by `text`: its full name, or only what comes after the kind.
+pub fn find_definition(all: Vec<Definition>, text: str) -> Definition fails { bb.Stop } {
+    let close: Vec<Definition> = []
+    for definition in all {
+        if definition.name().lower() == text.lower() { return definition.clone() }
+        if definition.pattern.lower() == text.lower() { close.push(definition.clone()) }
+    }
+    if close.len() == 1 { return close[0].clone() }
+    if close.is_empty() { fail bb.stop("could not find any workflows named $text") }
+    fail bb.stop("$text could be any of these: ${std.text.join([d.name() for d in close], ", ")}")
+}
+
+pub fn is_enabled(repo: bb.repo.Repo) -> bool needs { bb.System } fails { bb.Stop } {
+    let path = "${repo.api_path()}/pipelines_config"
+    let answer = bb.api.send_json("GET", path, .None)?
+    // A repository that never used Pipelines has no configuration.
+    if answer.status == 404 { return false }
+    bb.api.check_status(answer, bb.api.url(path)?)?
+    bb.json.text_at(answer.json(), "enabled") == "true"
+}

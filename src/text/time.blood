@@ -34,3 +34,16 @@ pub fn ago(text: str, now: std.time.Timestamp) -> str {
 pub fn plural(count: u64, noun: str) -> str {
     if count == 1 { "1 $noun" } else { "$count ${noun}s" }
 }
+
+/// The time between two dates as Go writes a duration, `1h2m3s`, or nothing when it isn't known.
+pub fn elapsed(from: str, to: str) -> str {
+    let start = std.time.parse_rfc3339(from) catch { _ => return "" }
+    let end = std.time.parse_rfc3339(to) catch { _ => return "" }
+    let seconds = (end.ns - start.ns) / 1000000000
+    if seconds <= 0 { return "" }
+    let out = ""
+    if seconds >= 3600 { out.push("${seconds / 3600}h") }
+    if seconds >= 60 { out.push("${seconds / 60 % 60}m") }
+    out.push("${seconds % 60}s")
+    out
+}

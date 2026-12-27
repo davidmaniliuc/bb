@@ -1,0 +1,47 @@
+namespace bb.pipelines
+
+/// One field of a run under its gh name.
+pub fn Run.field(r: Run, name: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let progress = r.progress()
+    match name {
+        "attempt" => bb.json.number(1),
+        "conclusion" => bb.json.string(progress.conclusion),
+        "createdAt" | "startedAt" => bb.json.string(bb.text.utc(r.started_at())),
+        "updatedAt" => {
+            let end = bb.json.text_at(r.data, "completed_on")
+            bb.json.string(bb.text.utc(if end.is_empty() { r.started_at() } else { end }))
+        },
+        "databaseId" | "number" => bb.json.value_at(r.data, "build_number"),
+        "displayTitle" => bb.json.string(r.shown_title()),
+        "event" => bb.json.string(r.event()),
+        "headBranch" => bb.json.string(r.branch()),
+        "headSha" => bb.json.string(r.commit()),
+        "jobs" => bb.json.array([job.as_json() for job in jobs(r)?]),
+        "status" => bb.json.string(progress.status),
+        "url" => bb.json.string(r.web_url()),
+        "name" | "workflowName" | "workflowDatabaseId" => bb.json.string(r.definition().name()),
+        _ => .Null,
+    }
+}
+
+pub fn Run.export(r: Run, wanted: Vec<str>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let members: Vec<(str, std.json.Value)> = []
+    for name in wanted { members.push((name.clone(), r.field(name)?)) }
+    bb.json.object(members)
+}
+
+priv fn Job.as_json(j: Job) -> std.json.Value {
+    let progress = j.progress()
+    let never = "0001-01-01T00:00:00Z"
+    bb.json.object([
+        ("completedAt", bb.json.string(if j.completed_at().is_empty() { never } else { bb.text.utc(j.completed_at()) })),
+        ("conclusion", bb.json.string(progress.conclusion)),
+        ("databaseId", bb.json.number(j.id)),
+        ("name", bb.json.string(j.name())),
+        ("startedAt", bb.json.string(if j.started_at().is_empty() { never } else { bb.text.utc(j.started_at()) })),
+        ("status", bb.json.string(progress.status)),
+        // Bitbucket says how a step went, not how each of its commands did.
+        ("steps", bb.json.array([])),
+        ("url", bb.json.string(j.web_url())),
+    ])
+}

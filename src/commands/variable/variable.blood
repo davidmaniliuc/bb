@@ -1,0 +1,98 @@
+/// `bb variable` and `bb secret`: Pipelines variables, plain and secured.
+namespace bb.commands.variable
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call, is_secret: bool) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let found = bb.pipelines.scope(call)?.variables()?
+    found.retain({ v => v.is_secret == is_secret })
+    if wanted is .Some(fields) { return bb.output.print_json(bb.json.array([shown(variable, fields) for variable in found]), call)? }
+    if found.is_empty() {
+        if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("no ${noun(is_secret)}s found") }
+        return
+    }
+    // Bitbucket doesn't say when a variable changed, so that column stays empty in scripts.
+    let tty = std.sys.Stdio.is_tty(1)
+    let table = bb.output.Table { headers: if is_secret { ["name"] } else { ["name", "value"] } }
+    for variable in found {
+        let cells: Vec<bb.output.Cell> = [bb.output.plain(variable.name)]
+        if !is_secret { cells.push(bb.output.plain(variable.value)) }
+        if !tty { cells.push(bb.output.plain("")) }
+        table.rows.push(cells)
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn noun(is_secret: bool) -> str { if is_secret { "secret" } else { "variable" } }
+
+priv fn shown(variable: bb.pipelines.Variable, fields: Vec<str>) -> std.json.Value {
+    bb.json.object([(name.clone(), match name {
+        "name" => bb.json.string(variable.name),
+        "value" => bb.json.string(variable.value),
+        "numSelectedRepos" => bb.json.number(0),
+        "selectedReposURL" | "visibility" => bb.json.string(""),
+        _ => std.json.Value.Null,
+    }) for name in fields])
+}
+
+pub fn get(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let name = only_name(call)?
+    let variable = bb.pipelines.scope(call)?.find(name, false)? ?? fail bb.stop("variable $name was not found")
+    if wanted is .Some(fields) { return bb.output.print_json(shown(variable, fields), call)? }
+    bb.platform.print("${variable.value}\n")?
+}
+
+priv fn only_name(call: bb.cli.Call) -> str fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    call.args[0].clone()
+}
+
+pub fn set(call: bb.cli.Call, is_secret: bool) needs { bb.System } fails { bb.Stop } {
+    let noun = noun(is_secret)
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    if call.given("env-file") && call.given("body") { fail bb.misuse("specify only one of `--body` or `--env-file`") }
+    if call.args.is_empty() && !call.given("env-file") { fail bb.misuse("must pass name argument") }
+    let values: Vec<(str, str)> = []
+    if call.text("env-file") is .Some(path) {
+        values = bb.text.read_dotenv(bb.platform.read_text_file(path)?) catch { _ => fail bb.stop("error parsing env file: expected lines like NAME=value") }
+        if values.is_empty() { fail bb.stop("no ${noun}s found in file") }
+    } else {
+        values.push((call.args[0].clone(), read_value(call, is_secret)?))
+    }
+    for pair in values {
+        if !is_name(pair.0) { fail bb.stop("${bb.text.quoted(pair.0)} can't name a $noun: use letters, digits and _, and don't start with a digit") }
+    }
+    let scope = bb.pipelines.scope(call)?
+    let all = scope.variables()?
+    for pair in values {
+        let was_there = scope.set(pair.0, pair.1, is_secret, all)?
+        bb.platform.told(if is_secret { "Set secret ${pair.0} for ${scope.shown}" } else { "${if was_there { "Updated" } else { "Created" }} variable ${pair.0} for ${scope.shown}" })?
+    }
+}
+
+priv fn is_name(name: str) -> bool {
+    if name.is_empty() || name.byte(0) >= '0' && name.byte(0) <= '9' { return false }
+    for c in name.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') { return false }
+    }
+    true
+}
+
+priv fn read_value(call: bb.cli.Call, is_secret: bool) -> str needs { bb.System } fails { bb.Stop } {
+    let body = call.text("body") ?? ""
+    if !body.is_empty() { return body }
+    if bb.platform.can_prompt() {
+        return if is_secret { bb.platform.ask_secret("Paste your secret:")? } else { bb.platform.ask("Paste your variable", "")? }
+    }
+    let text = bb.platform.read_stdin()?.to_str() catch { _ => fail bb.stop("the value isn't valid UTF-8 text") }
+    while text.ends_with("\n") || text.ends_with("\r") { text = text[..text.len() - 1].clone() }
+    text
+}
+
+pub fn delete(call: bb.cli.Call, is_secret: bool) needs { bb.System } fails { bb.Stop } {
+    let name = only_name(call)?
+    let scope = bb.pipelines.scope(call)?
+    let variable = scope.find(name, is_secret)? ?? fail bb.stop("failed to delete ${noun(is_secret)} $name: ${scope.shown} has none by that name")
+    scope.delete(variable)?
+    if std.sys.Stdio.is_tty(1) { bb.platform.print("${bb.platform.styled("✓", "31", 1)} Deleted ${noun(is_secret)} $name from ${scope.shown}\n")? }
+}

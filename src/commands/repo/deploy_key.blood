@@ -5,9 +5,7 @@ pub fn deploy_key_list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.Sy
     let repo = bb.repo.base_repo(call)?
     let keys = bb.api.pages("${repo.api_path()}/deploy-keys?pagelen=100", 10000)?.items
     if wanted is .Some(fields) {
-        let names = fields.clone()
-        names.sort()
-        return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), key_field(key, name)) for name in names]) for key in keys]), call)?
+        return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), key_field(key, name)) for name in fields]) for key in keys]), call)?
     }
     if keys.is_empty() {
         if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("no deploy keys found in ${repo.full_name()}") }

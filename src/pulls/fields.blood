@@ -3,10 +3,8 @@ namespace bb.pulls
 /// `p` as `--json` shows it: the wanted fields under gh's names, sorted.
 pub fn PullRequest.export(mut p: PullRequest, wanted: Vec<str>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
     let members: Vec<(str, std.json.Value)> = []
-    let names = wanted.clone()
-    names.sort()
-    for name in names {
-        if !members.any({ m => m.0 == name }) { members.push((name.clone(), p.field(name)?)) }
+    for name in wanted {
+        members.push((name.clone(), p.field(name)?))
     }
     bb.json.object(members)
 }

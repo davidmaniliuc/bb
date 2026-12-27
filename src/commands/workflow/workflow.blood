@@ -1,0 +1,129 @@
+/// `bb workflow`: the pipelines that `bitbucket-pipelines.yml` defines.
+namespace bb.commands.workflow
+
+/// The definition the command's first argument names, or one a person picks.
+priv fn chosen(call: bb.cli.Call, repo: bb.repo.Repo, ref: str) -> bb.pipelines.Definition needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() && !bb.platform.can_prompt() { fail bb.misuse("workflow argument required when not running interactively") }
+    let all = bb.pipelines.read_definitions(bb.pipelines.read_file(repo, ref)?)?
+    if !call.args.is_empty() { return bb.pipelines.find_definition(all, call.args[0])? }
+    if all.is_empty() { fail bb.stop("no workflows found") }
+    all[bb.platform.choose("Select a workflow", [d.name() for d in all])?].clone()
+}
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "50") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    let wanted = bb.output.json_wanted(command, call)?
+    let repo = bb.repo.base_repo(call)?
+    let is_on = bb.pipelines.is_enabled(repo)?
+    let all = if is_on || call.on("all") { bb.pipelines.read_definitions(bb.pipelines.read_file(repo, "")?)? } else { [] }
+    if all.len() > limit { all = all.slice(0, limit) }
+    let state = if is_on { "active" } else { "disabled_manually" }
+    if wanted is .Some(fields) {
+        return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), bb.json.string(match name {
+            "path" => bb.pipelines.FILE,
+            "state" => state,
+            _ => d.name(),
+        })) for name in fields]) for d in all]), call)?
+    }
+    if all.is_empty() {
+        if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln(if is_on { "no workflows found" } else { "no workflows found: Pipelines is off, turn it on with `bb workflow enable ${bb.pipelines.FILE}`" }) }
+        return
+    }
+    let table = bb.output.Table { headers: ["name", "state", "id"] }
+    for d in all { table.rows.push([bb.output.plain(d.name()), bb.output.plain(state), bb.output.Cell { text: d.name(), style: "36" }]) }
+    bb.output.print_table(table)?
+}
+
+pub fn view(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.given("ref") && !call.on("yaml") { fail bb.misuse("`--yaml` required when specifying `--ref`") }
+    let repo = bb.repo.base_repo(call)?
+    let ref = call.text("ref") ?? ""
+    let is_file = !call.args.is_empty() && call.args[0] == bb.pipelines.FILE
+    if call.on("web") {
+        if !call.on("yaml") { return bb.platform.open_browser("${repo.web_url()}/pipelines")? }
+        let at = if ref.is_empty() { bb.json.text_at(bb.repo.details(repo)?, "mainbranch.name") } else { ref }
+        return bb.platform.open_browser("${repo.web_url()}/src/${bb.api.escaped(at)}/${bb.pipelines.FILE}")?
+    }
+    if call.on("yaml") || is_file {
+        let text = bb.pipelines.read_file(repo, ref)?
+        // Every pipeline shares the one file; the name still has to be right.
+        if !is_file && !call.args.is_empty() { let _ = bb.pipelines.find_definition(bb.pipelines.read_definitions(text)?, call.args[0])? }
+        return bb.platform.print(if text.ends_with("\n") { text } else { "$text\n" })?
+    }
+    let d = chosen(call, repo, "")?
+    let (runs, total) = bb.pipelines.list(repo, d.filters(), 5)?
+    let name = d.name()
+    bb.platform.print("${bb.platform.styled(name, "1", 1)} - ${bb.platform.styled(bb.pipelines.FILE, "36", 1)}\nID: ${bb.platform.styled(name, "36", 1)}\n\nTotal runs $total\n")?
+    if !runs.is_empty() {
+        bb.platform.print("Recent runs\n")?
+        let tty = std.sys.Stdio.is_tty(1)
+        let table = bb.output.Table { headers: ["", "title", "workflow", "branch", "event", "id"] }
+        for run in runs {
+            let row = bb.commands.run.progress_cells(run.progress())
+            row.push(bb.output.Cell { text: run.shown_title(), style: "1" })
+            row.push(bb.output.plain(run.definition().name()))
+            row.push(bb.output.Cell { text: run.branch(), style: "1" })
+            row.push(bb.output.plain(run.event()))
+            if !tty { row.push(bb.output.plain(bb.commands.run.elapsed(run))) }
+            row.push(bb.output.Cell { text: run.id(), style: "36" })
+            table.rows.push(row)
+        }
+        bb.output.print_table(table)?
+        bb.platform.print("\nTo see more runs for this workflow, try: bb run list --workflow ${bb.text.quoted(name)}\n")?
+    }
+    bb.platform.print("To see the YAML for this workflow, try: bb workflow view ${bb.text.quoted(name)} --yaml\n")?
+}
+
+pub fn run(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let fields = read_inputs(call)?
+    let repo = bb.repo.base_repo(call)?
+    let ref = call.text("ref") ?? bb.json.text_at(bb.repo.details(repo)?, "mainbranch.name")
+    let d = chosen(call, repo, ref)?
+    if d.kind == "pull-requests" { fail bb.stop("${d.name()} runs for pull requests; push to one to start it") }
+    let branch = bb.api.send_json("GET", "${repo.api_path()}/refs/branches/${bb.api.escaped(ref)}", .None)?
+    let selector: Vec<(str, std.json.Value)> = [("type", bb.json.string(d.kind))]
+    if d.kind != "default" { selector.push(("pattern", bb.json.string(d.pattern))) }
+    let request: Vec<(str, std.json.Value)> = [("target", bb.json.object([
+        ("type", bb.json.string("pipeline_ref_target")),
+        ("ref_type", bb.json.string(if branch.status == 404 { "tag" } else { "branch" })),
+        ("ref_name", bb.json.string(ref)),
+        ("selector", bb.json.object(selector)),
+    ]))]
+    if !fields.is_empty() {
+        request.push(("variables", bb.json.array([bb.json.object([("key", bb.json.string(f.0)), ("value", bb.json.string(f.1))]) for f in fields])))
+    }
+    let made = bb.pipelines.Run { repo: repo.clone(), data: bb.api.call("POST", "${repo.api_path()}/pipelines", .Some(bb.json.object(request)))? }
+    if !std.sys.Stdio.is_tty(1) { return bb.platform.print("${made.web_url()}\n")? }
+    bb.platform.told("Created workflow_dispatch event for ${bb.platform.styled(d.name(), "36", 1)} at ${bb.platform.styled(ref, "1", 1)}\n${made.web_url()}")?
+    bb.platform.print("\nTo see the created workflow run, try: ${bb.platform.styled("bb run view ${made.id()}", "1", 1)}\nTo see runs for this workflow, try: ${bb.platform.styled("bb run list --workflow=${bb.text.quoted(d.name())}", "1", 1)}\n")?
+}
+
+/// The variables for a run, from `-f`, from `-F` where `@file` reads a file, or as JSON on stdin.
+priv fn read_inputs(call: bb.cli.Call) -> Vec<(str, str)> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<(str, str)> = []
+    for flag in call.flags {
+        if !(flag.name is "field" | "raw-field") { continue }
+        if call.on("json") { fail bb.misuse("only one of STDIN or -f/-F can be passed") }
+        let (key, value) = bb.text.cut(flag.value, "=")
+        let text = value ?? fail bb.stop("field ${bb.text.quoted(flag.value)} requires a value separated by an '=' sign")
+        out.push((key, if flag.name == "field" && text.starts_with("@") { bb.platform.read_text_file(text[1..].clone())? } else { text }))
+    }
+    if call.on("json") {
+        let text = bb.platform.read_stdin()?.to_str() catch { _ => fail bb.stop("the JSON isn't valid UTF-8 text") }
+        let .Object { keys, values } = (std.json.decode<std.json.Value>(text) catch { _ => fail bb.stop("could not parse provided JSON") }) else { fail bb.stop("could not parse provided JSON: expected an object") }
+        for i in 0..keys.len() { out.push((keys[i].clone(), bb.json.text_of(values[i]))) }
+    }
+    out
+}
+
+pub fn switch(call: bb.cli.Call, is_on: bool) needs { bb.System } fails { bb.Stop } {
+    let verb = if is_on { "enable" } else { "disable" }
+    // Bitbucket has one switch for the whole file, so naming a single pipeline must not flip it.
+    if call.args.is_empty() || call.args[0] != bb.pipelines.FILE {
+        fail bb.stop("Bitbucket can only $verb Pipelines for the whole repository.\nTo do that, run `bb workflow $verb ${bb.pipelines.FILE}`.")
+    }
+    let repo = bb.repo.base_repo(call)?
+    let _ = bb.api.call("PUT", "${repo.api_path()}/pipelines_config", .Some(bb.json.object([("enabled", bb.json.boolean(is_on))])))?
+    bb.platform.told("${if is_on { "Enabled" } else { "Disabled" }} ${bb.pipelines.FILE}")?
+}

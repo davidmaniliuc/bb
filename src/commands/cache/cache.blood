@@ -1,0 +1,86 @@
+/// `bb cache`: the caches Pipelines keeps between runs.
+namespace bb.commands.cache
+
+priv fn read_caches(repo: bb.repo.Repo) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    bb.api.pages("${repo.api_path()}/pipelines-config/caches?pagelen=100", 10000)?.items
+}
+
+priv fn size_of(cache: std.json.Value) -> u64 { std.num.parse_u64(bb.json.text_at(cache, "file_size_bytes")) ?? 0 }
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    let sort = call.text("sort") ?? "created_at"
+    let order = call.text("order") ?? "desc"
+    if !(sort is "created_at" | "size_in_bytes") { fail bb.misuse("invalid argument ${bb.text.quoted(sort)} for \"-S, --sort\" flag: valid values are {created_at|size_in_bytes}") }
+    if !(order is "asc" | "desc") { fail bb.misuse("invalid argument ${bb.text.quoted(order)} for \"-O, --order\" flag: valid values are {asc|desc}") }
+    let wanted = bb.output.json_wanted(command, call)?
+    let repo = bb.repo.base_repo(call)?
+    let found = read_caches(repo)?
+    let start = call.text("key") ?? ""
+    found.retain({ c => bb.json.text_at(c, "name").starts_with(start) })
+    let total = found.len()
+    if sort == "size_in_bytes" {
+        found.sort_by({ a, b => size_of(a).cmp(size_of(b)) })
+    } else {
+        found.sort_by({ a, b => bb.text.utc(bb.json.text_at(a, "created_on")).cmp(bb.text.utc(bb.json.text_at(b, "created_on"))) })
+    }
+    if order == "desc" { found.reverse() }
+    if found.len() > limit { found = found.slice(0, limit) }
+    if wanted is .Some(fields) {
+        return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), cache_field(cache, name)) for name in fields]) for cache in found]), call)?
+    }
+    let tty = std.sys.Stdio.is_tty(1)
+    if found.is_empty() {
+        if tty { std.sys.Stdio.eprintln("No caches found in ${repo.full_name()}") }
+        return
+    }
+    if tty { bb.platform.print("\nShowing ${found.len()} of ${bb.text.plural(total, "cache")} in ${repo.full_name()}\n\n")? }
+    let table = bb.output.Table { headers: ["id", "key", "size", "created"] }
+    for cache in found {
+        let row: Vec<bb.output.Cell> = [
+            bb.output.Cell { text: bb.json.text_at(cache, "uuid"), style: "36" },
+            bb.output.plain(bb.json.text_at(cache, "name")),
+            bb.output.plain(bb.text.file_size(size_of(cache))),
+            bb.output.time_cell(bb.json.text_at(cache, "created_on")),
+        ]
+        // Bitbucket doesn't say when a cache was last used, so that column stays empty in scripts.
+        if !tty { row.push(bb.output.plain("")) }
+        table.rows.push(row)
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn cache_field(cache: std.json.Value, name: str) -> std.json.Value {
+    match name {
+        "createdAt" => bb.json.string(bb.text.utc(bb.json.text_at(cache, "created_on"))),
+        "id" => bb.json.value_at(cache, "uuid"),
+        "key" => bb.json.value_at(cache, "name"),
+        "sizeInBytes" => bb.json.number(size_of(cache)),
+        "version" => bb.json.string(bb.json.text_at(cache, "key_hash")),
+        "ref" => bb.json.string(""),
+        _ => .Null,
+    }
+}
+
+pub fn delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_all = call.on("all")
+    if is_all && !call.args.is_empty() { fail bb.misuse("specify only one of cache id, cache key, or --all") }
+    if !is_all && call.args.is_empty() { fail bb.misuse("must provide either cache id, cache key, or use --all") }
+    if call.on("succeed-on-no-caches") && !is_all { fail bb.misuse("--succeed-on-no-caches must be used in conjunction with --all") }
+    let repo = bb.repo.base_repo(call)?
+    let found = read_caches(repo)?
+    if !is_all {
+        let name = call.args[0].clone()
+        found.retain({ c => bb.json.text_at(c, "uuid") == name || bb.json.text_at(c, "name") == name })
+        if found.is_empty() { fail bb.stop("X Could not find a cache matching $name in ${repo.full_name()}") }
+    }
+    if found.is_empty() {
+        if !call.on("succeed-on-no-caches") { fail bb.stop("X No caches to delete") }
+        return bb.platform.told("No caches to delete")?
+    }
+    for cache in found {
+        let _ = bb.api.call("DELETE", "${repo.api_path()}/pipelines-config/caches/${bb.api.escaped(bb.json.text_at(cache, "uuid"))}", .None)?
+    }
+    bb.platform.told("Deleted ${bb.text.plural(found.len(), "cache")} from ${repo.full_name()}")?
+}

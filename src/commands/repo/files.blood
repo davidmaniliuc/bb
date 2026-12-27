@@ -63,9 +63,7 @@ pub fn read_dir(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } 
     if bb.json.value_at(first, "values") is .Null { fail bb.stop("$path is a file; use `bb repo read-file`") }
     let entries = [read_entry(data) for data in bb.api.pages("$place${if place.ends_with("/") { "" } else { "/" }}?pagelen=100", 1000000)?.items]
     if wanted is .Some(fields) {
-        let names = fields.clone()
-        names.sort()
-        let shown = [bb.json.object([(name.clone(), entry.field(name)) for name in names]) for entry in entries]
+        let shown = [bb.json.object([(name.clone(), entry.field(name)) for name in fields]) for entry in entries]
         return bb.output.print_json(bb.json.object([("entries", bb.json.array(shown)), ("gitSHA", bb.json.string("")), ("id", bb.json.string(""))]), call)?
     }
     let shown_path = if path.is_empty() { repo.full_name() } else { "${repo.full_name()}/$path" }
@@ -101,10 +99,8 @@ pub fn read_file(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System }
     let content = response.body.view_of()
     let name = path.split("/")[path.split("/").len() - 1].clone()
     if wanted is .Some(fields) {
-        let names = fields.clone()
-        names.sort()
         let members: Vec<(str, std.json.Value)> = []
-        for field in names {
+        for field in fields {
             members.push((field.clone(), match field {
                 "content" => bb.json.string(std.enc.base64_str(content, .Standard)),
                 "encoding" => bb.json.string("base64"),

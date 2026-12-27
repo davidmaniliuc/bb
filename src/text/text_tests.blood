@@ -14,3 +14,16 @@ test "times read like gh's" {
     assert ago("2024-03-07T12:00:00+00:00", now) == "about 2 years ago"
     assert utc("2026-03-10T14:00:00.999999+02:00") == "2026-03-10T12:00:00Z"
 }
+
+test "a .env file is read with its quotes, comments and long values" {
+    let read = read_dotenv("# top\nA=1\nexport B = two words # note\nC='$$raw \\n'\nD=\"x\\n\\\"y\\\"\"\n\nKEY=\"-----BEGIN\nabc=\n-----END\"\nE=\n")?
+    let want: Vec<(str, str)> = [("A", "1"), ("B", "two words"), ("C", "$$raw \\n"), ("D", "x\n\"y\""), ("KEY", "-----BEGIN\nabc=\n-----END"), ("E", "")]
+    assert read == want
+    assert (try read_dotenv("A=\"open\n")).is_err()
+    assert (try read_dotenv("no value\n")).is_err()
+}
+
+test "a duration is written the way Go does" {
+    assert elapsed("2026-03-10T12:00:00Z", "2026-03-10T13:02:03Z") == "1h2m3s"
+    assert elapsed("2026-03-10T12:00:00Z", "") == ""
+}

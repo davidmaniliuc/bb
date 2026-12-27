@@ -1,0 +1,72 @@
+namespace bb.pipelines
+
+/// Whose variables: a repository's, one of its deployment environments', or a workspace's.
+pub struct Scope {
+    /// Where the API keeps them.
+    path: str
+    /// How messages name it.
+    shown: str
+}
+
+pub fn scope(call: bb.cli.Call) -> Scope needs { bb.System } fails { bb.Stop } {
+    if call.given("org") && call.given("env") { fail bb.misuse("specify only one of `--org` or `--env`") }
+    if call.text("org") is .Some(workspace) {
+        return Scope { path: "workspaces/${bb.api.escaped(workspace)}/pipelines-config/variables", shown: workspace }
+    }
+    let repo = bb.repo.base_repo(call)?
+    let .Some(name) = call.text("env") else { return Scope { path: "${repo.api_path()}/pipelines_config/variables", shown: repo.full_name() } }
+    let known: Vec<str> = []
+    for environment in bb.api.pages("${repo.api_path()}/environments?pagelen=100", 1000)?.items {
+        let found = bb.json.text_at(environment, "name")
+        if found.lower() == name.lower() {
+            let uuid = bb.api.escaped(bb.json.text_at(environment, "uuid"))
+            return Scope { path: "${repo.api_path()}/deployments_config/environments/$uuid/variables", shown: "${repo.full_name()} environment $found" }
+        }
+        known.push(found)
+    }
+    fail bb.stop("${repo.full_name()} has no environment called ${bb.text.quoted(name)}; it has: ${std.text.join(known, ", ")}")
+}
+
+/// One variable. A secured one is what gh calls a secret, and Bitbucket never shows its value.
+pub struct Variable {
+    uuid: str
+    name: str
+    value: str
+    is_secret: bool
+}
+
+pub fn Scope.variables(s: Scope) -> Vec<Variable> needs { bb.System } fails { bb.Stop } {
+    [
+        Variable {
+            uuid: bb.json.text_at(data, "uuid"),
+            name: bb.json.text_at(data, "key"),
+            value: bb.json.text_at(data, "value"),
+            is_secret: bb.json.text_at(data, "secured") == "true",
+        } for data in bb.api.pages("${s.path}?pagelen=100", 10000)?.items
+    ]
+}
+
+/// The secret or plain variable called `name`.
+pub fn Scope.find(s: Scope, name: str, is_secret: bool) -> Option<Variable> needs { bb.System } fails { bb.Stop } {
+    for variable in s.variables()? {
+        if variable.name == name && variable.is_secret == is_secret { return .Some(variable.clone()) }
+    }
+    .None
+}
+
+/// Creates `name`, or replaces its value. Returns whether it was there before.
+pub fn Scope.set(s: Scope, name: str, value: str, is_secret: bool, all: Vec<Variable>) -> bool needs { bb.System } fails { bb.Stop } {
+    let request: Vec<(str, std.json.Value)> = [("key", bb.json.string(name)), ("value", bb.json.string(value)), ("secured", bb.json.boolean(is_secret))]
+    for old in all {
+        if old.name != name { continue }
+        if old.is_secret && !is_secret { fail bb.stop("$name is a secret; change it with `bb secret set`, or delete it first") }
+        let _ = bb.api.call("PUT", "${s.path}/${bb.api.escaped(old.uuid)}", .Some(bb.json.object(request)))?
+        return true
+    }
+    let _ = bb.api.call("POST", s.path, .Some(bb.json.object(request)))?
+    false
+}
+
+pub fn Scope.delete(s: Scope, variable: Variable) needs { bb.System } fails { bb.Stop } {
+    let _ = bb.api.call("DELETE", "${s.path}/${bb.api.escaped(variable.uuid)}", .None)?
+}

@@ -66,7 +66,7 @@ Still to confirm against a real account:
 
 1. **Foundation (done):** command tree, config, `auth`, `api`, repo detection from git remotes, `--json`, `--jq`, tables.
 2. **Core (done):** `pr` and `repo`. The tool is usable from here.
-3. **Pipelines:** `run`, `workflow`, `cache`, `secret`, `variable`.
+3. **Pipelines (done):** `run`, `workflow`, `cache`, `secret`, `variable`.
 4. **Jira:** `issue`.
 5. **The rest:** `gist`, `ruleset`, `search`, keys, `browse`, `status`, `alias`, `extension`, `config`, `completion`.
 6. **`--template`:** a subset of Go's template language. This is the hardest part left.

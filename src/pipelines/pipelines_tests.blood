@@ -1,0 +1,11 @@
+namespace bb.pipelines
+
+test "every kind of pipeline in the YAML is found" {
+    let text = "image: node\npipelines:\n  custom:\n    deploy to prod:\n      - variables:\n          - name: REGION\n      - step: {script: [a]}\n    'nightly':\n      - step: *x\n  default:\n    - step: &x\n        script:\n          - make\n  branches:\n    '{main,dev}':\n      - step: *x\n  pull-requests:\n    '**':\n      - step: *x\n"
+    let all = read_definitions(text)?
+    assert std.text.join([d.name() for d in all], "|") == "default|branches: {main,dev}|pull-requests: **|custom: deploy to prod|custom: nightly"
+    assert find_definition(all, "Nightly")?.name() == "custom: nightly"
+    assert find_definition(all, "custom: nightly")?.name() == "custom: nightly"
+    assert (try find_definition(all, "nope")).is_err()
+    assert read_definitions("image: node\n")?.len() == 0
+}
