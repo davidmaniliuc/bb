@@ -15,7 +15,7 @@ priv fn identify(who: bb.account.Credential) -> Identity needs { std.sys.Env, st
     Identity { user: bb.json.text_at(response.json(), "username"), scopes }
 }
 
-pub fn login(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     check_host(call)?
     let protocol = call.text("git-protocol") ?? "https"
     if !(protocol is "https" | "ssh") {
@@ -46,10 +46,10 @@ pub fn login(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
         account.access_token = true
         account.name = if identity.user.is_empty() { account.git_user() } else { identity.user }
     }
-    if call.on("insecure-storage") || !bb.secrets.has_keychain() {
+    if call.on("insecure-storage") || bb.secrets.store_name().is_none() {
         account.token = token
     } else {
-        bb.secrets.keychain_store(account.name, token)?
+        bb.secrets.store(account.name, token)?
     }
     let stored = bb.account.load_accounts()?
     stored.activate(account)

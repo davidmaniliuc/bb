@@ -10,10 +10,8 @@ pub fn print_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { bb.Stop } {
 }
 
 /// Whether to color what goes to descriptor `fd`: a terminal without NO_COLOR, or CLICOLOR_FORCE.
-pub fn color_on(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio } {
-    if std.sys.Env.var_non_empty("NO_COLOR").is_some() { return false }
-    if std.sys.Env.var_non_empty("CLICOLOR_FORCE") is .Some(force) && force != "0" { return true }
-    std.sys.Stdio.is_tty(fd) && (std.sys.Env.var("CLICOLOR") ?? "1") != "0"
+pub fn color_on(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    std.sys.ColorMode.Auto.is_enabled(fd)
 }
 
 /// How many columns the terminal has, or 80 when it won't say.
@@ -25,16 +23,16 @@ pub fn terminal_width() -> u64 needs { std.sys.Tty } {
 }
 
 /// `text` in an ANSI style (`1` bold, `32` green) when stream `fd` shows colors.
-pub fn styled(text: str, style: str, fd: i32) -> str needs { std.sys.Env, std.sys.Stdio } {
+pub fn styled(text: str, style: str, fd: i32) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     if color_on(fd) { "\u{1b}[${style}m$text\u{1b}[0m" } else { text.clone() }
 }
 
 /// Reports a finished action on stderr, as gh does: `✓ Logged in ...`.
-pub fn done(text: str) needs { std.sys.Env, std.sys.Stdio } {
+pub fn done(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     std.sys.Stdio.eprintln("${styled("✓", "32", 2)} $text")
 }
 
-pub fn warn(text: str) needs { std.sys.Env, std.sys.Stdio } {
+pub fn warn(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     std.sys.Stdio.eprintln("${styled("!", "33", 2)} $text")
 }
 
@@ -51,7 +49,7 @@ pub fn read_stdin() -> std.bytes.Bytes needs { std.sys.Stdio } fails { bb.Stop }
 }
 
 /// Asks for a line of text. Ctrl-D cancels.
-pub fn ask(question: str, fallback: str) -> str needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+pub fn ask(question: str, fallback: str) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
     let hint = if fallback.is_empty() { "" } else { " ($fallback)" }
     std.sys.Stdio.write_err_bytes("${styled("?", "32", 2)} $question$hint ") catch { e => fail bb.io_stop(e) }
     let line = std.bytes.Bytes.new()
@@ -63,7 +61,7 @@ pub fn ask(question: str, fallback: str) -> str needs { std.sys.Env, std.sys.Std
 }
 
 /// Asks for a secret without showing it. Ctrl-C and Ctrl-D cancel.
-pub fn ask_secret(question: str) -> str needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } fails { bb.Stop } {
+pub fn ask_secret(question: str) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc, std.sys.Tty } fails { bb.Stop } {
     let typed = std.sys.Tty.prompt_no_echo("${styled("?", "32", 2)} $question ", 16384) catch {
         std.sys.IoError { kind: .UnexpectedEof, .. } => fail bb.silent(bb.EXIT_CANCEL),
         std.sys.IoError { kind: .Other(code), .. } if code == std.os.EINTR => fail bb.silent(bb.EXIT_CANCEL),

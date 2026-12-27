@@ -1,6 +1,6 @@
 This is a Blood package (`package.blood` + `.blood` files).
 Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check src` and `blood test` after edits (both auto-sync disk). Before committing, run `tools/verify.sh`.
+Run `blood check src` and `blood test` after edits (both auto-sync disk). Before committing, run `tools/verify.py`.
 Name `src` when checking: a bare `blood check`, and any `blood lint`, refuse the `main` of the `bjq` dependency.
 
 ## What this is

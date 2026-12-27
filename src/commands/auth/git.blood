@@ -1,6 +1,6 @@
 namespace bb.commands.auth
 
-pub fn setup_git(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn setup_git(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     check_host(call)?
     if call.on("force") && !call.given("hostname") { fail bb.misuse("`--force` must be used in conjunction with `--hostname`") }
     if bb.account.load_accounts()?.accounts.is_empty() && !call.on("force") {
@@ -13,13 +13,15 @@ pub fn setup_git(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop
 priv fn configure_git() needs { std.sys.Process } fails { bb.Stop } {
     let key = "credential.https://${bb.HOST}.helper"
     let program = std.sys.Process.self_path() catch { e => fail bb.io_stop(e) }
+    // Git runs the helper with its own shell, on Windows too, where that wants forward slashes.
+    if std.os.target() is .Windows { program = program.replace("\\", "/") }
     // An empty helper first makes git forget the ones configured for every host.
     let _ = bb.platform.git(["config", "--global", "--replace-all", key.clone(), ""])?
     let _ = bb.platform.git(["config", "--global", "--add", key, "!'${program.replace("'", "'\\''")}' auth git-credential"])?
 }
 
 /// Answers git's credential questions about Bitbucket: https://git-scm.com/docs/gitcredentials
-pub fn git_credential(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn git_credential(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
     match call.args[0] {
         "store" | "erase" => return,

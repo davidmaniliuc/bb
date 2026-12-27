@@ -1,6 +1,6 @@
 namespace bb.commands
 
-pub fn dispatch(command: bb.cli.Command, call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn dispatch(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     match command.path {
         "api" => bb.commands.api.request(call)?,
         "auth git-credential" => bb.commands.auth.git_credential(call)?,

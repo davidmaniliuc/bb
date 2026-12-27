@@ -22,13 +22,14 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BB = ROOT / "bb"
+WINDOWS = sys.platform == "win32"
+BB = ROOT / ("bb.exe" if WINDOWS else "bb")
 TOKEN = 'ATATT3x"Ff\\GF0_secret=1A2B'
 EMAIL = "ana@example.com"
 KNOWN = [
     (methods.split(), re.compile("^" + re.sub(r"\{(path|name)\}", ".+", path).replace("{", "(?P<_").replace("}", ">[^/]+)") + "/?$"))
     for methods, path in (
-        line.rsplit(" ", 1) for line in (ROOT / "tests/bitbucket_paths.txt").read_text().splitlines() if line[0] != "#"
+        line.rsplit(" ", 1) for line in (ROOT / "tests/bitbucket_paths.txt").read_text(encoding="utf-8").splitlines() if line[0] != "#"
     )
 ]
 
@@ -78,7 +79,8 @@ class Case(unittest.TestCase):
 
     def setUp(self):
         self.home = pathlib.Path(tempfile.mkdtemp(prefix="bb-e2e-"))
-        self.addCleanup(shutil.rmtree, self.home)
+        # Git marks its objects read-only, which stops Windows from deleting them.
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=WINDOWS)
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bitbucket)
         self.server.seen = []
         self.server.answers = {("GET", "/user"): {"username": "ana", "nickname": "Ana", "display_name": "Ana Pop"}}
@@ -89,13 +91,20 @@ class Case(unittest.TestCase):
         self.repo = self.home / "work"
         self.repo.mkdir()
         self.env = {
-            "HOME": str(self.home), "PATH": f"{self.spies()}:{os.environ['PATH']}", "BB_API_URL": self.base,
+            **{name: os.environ[name] for name in ("SYSTEMROOT", "TEMP", "TMP", "PATHEXT", "COMSPEC") if name in os.environ},
+            "HOME": str(self.home), "PATH": f"{self.spies()}{os.pathsep}{os.environ['PATH']}", "BB_API_URL": self.base,
             "BB_CONFIG_DIR": str(self.home / "config"), "GIT_CONFIG_GLOBAL": str(self.home / "gitconfig"),
             "GIT_CONFIG_NOSYSTEM": "1", "BB_KEYCHAIN": str(self.home / "test.keychain"),
         }
         if sys.platform == "darwin":
             subprocess.run(["security", "create-keychain", "-p", "", self.env["BB_KEYCHAIN"]], check=True)
             self.addCleanup(subprocess.run, ["security", "delete-keychain", self.env["BB_KEYCHAIN"]], check=False)
+        if WINDOWS:
+            self.addCleanup(self.forget_credentials)
+
+    def forget_credentials(self):
+        for name in (EMAIL, "ana"):
+            subprocess.run(["cmdkey", f"/delete:{self.env['BB_KEYCHAIN']}bb:bitbucket.org:{name}"], capture_output=True)
 
     def spies(self):
         """Stand-ins that log the arguments curl, security and git get, then run the real ones."""
@@ -103,6 +112,8 @@ class Case(unittest.TestCase):
         folder.mkdir()
         self.arguments = self.home / "arguments"
         self.arguments.touch()
+        if WINDOWS:
+            return folder
         for name in ("curl", "security", "git"):
             if real := shutil.which(name):
                 spy = folder / name
@@ -111,7 +122,7 @@ class Case(unittest.TestCase):
         return folder
 
     def bb(self, *args, code=0, stdin="", env=None, cwd=None):
-        done = subprocess.run([BB, *args], input=stdin, capture_output=True, text=True,
+        done = subprocess.run([BB, *args], input=stdin, capture_output=True, encoding="utf-8",
                               env={**self.env, **(env or {})}, cwd=cwd or self.repo, timeout=60)
         self.assertEqual(done.returncode, code, f"bb {' '.join(args)}\n{done.stdout}\n{done.stderr}")
         return done
@@ -141,12 +152,13 @@ class Auth(Case):
         self.bb("auth", "logout")
         self.assertIn("no token found", self.bb("auth", "token", code=1).stderr)
 
-    @unittest.skipUnless(sys.platform == "darwin", "needs the macOS keychain")
-    def test_token_is_only_in_the_keychain(self):
+    @unittest.skipUnless(sys.platform in ("darwin", "win32"), "needs the system's own store for secrets")
+    def test_token_is_only_in_the_system_store(self):
         self.login()
-        self.assertNotIn("secret", (self.home / "config/hosts.json").read_text())
+        self.assertNotIn("secret", (self.home / "config/hosts.json").read_text(encoding="utf-8"))
         self.assertIn("(keyring)", self.bb("auth", "status").stdout)
 
+    @unittest.skipIf(WINDOWS, "the spies are shell scripts; the code under test is the same everywhere")
     def test_token_never_reaches_arguments(self):
         self.login()
         self.bb("api", "user")
@@ -160,7 +172,8 @@ class Auth(Case):
     def test_insecure_storage_is_private(self):
         self.login("--insecure-storage")
         path = self.home / "config/hosts.json"
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        if not WINDOWS:
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(self.bb("auth", "token").stdout, TOKEN + "\n")
 
     def test_bad_token_is_refused_and_not_repeated(self):

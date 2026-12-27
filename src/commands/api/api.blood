@@ -40,7 +40,7 @@ priv fn query_text(node: Node) -> str {
     }
 }
 
-pub fn request(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
     if (call.text("hostname") ?? bb.HOST).lower() != bb.HOST { fail bb.stop("bb works with ${bb.HOST} only") }
     let paginate = call.on("paginate")
@@ -95,7 +95,7 @@ priv fn next_page(response: bb.api.Response) -> str {
     bb.json.text_at(response.json(), "next")
 }
 
-priv fn show_response(response: bb.api.Response, call: bb.cli.Call) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+priv fn show_response(response: bb.api.Response, call: bb.cli.Call) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
     if call.on("include") {
         let lines: Vec<str> = [response.status_line.clone()]
         let headers: Vec<str> = ["${h.name}: ${h.value}" for h in response.headers]

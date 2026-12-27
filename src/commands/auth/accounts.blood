@@ -18,7 +18,7 @@ priv fn masked(token: str) -> str {
     out
 }
 
-pub fn token(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn token(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     check_host(call)?
     let who = if call.text("user") is .Some(name) {
         let stored = bb.account.load_accounts()?
@@ -41,12 +41,12 @@ priv fn choose_account(stored: bb.account.Accounts, call: bb.cli.Call, purpose: 
     0
 }
 
-pub fn logout(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn logout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let stored = bb.account.load_accounts()?
     let at = choose_account(stored, call, "log out of")?
     check_no_env_token("erase credentials stored by bb")?
     let gone = stored.accounts[at].clone()
-    if gone.token.is_empty() { bb.secrets.keychain_delete(gone.name)? }
+    if gone.token.is_empty() { bb.secrets.delete(gone.name)? }
     stored.forget(gone.name)
     bb.account.save_accounts(stored)?
     bb.platform.done("Logged out of ${bb.HOST} account ${bb.platform.styled(gone.name, "1", 2)}")
@@ -56,7 +56,7 @@ pub fn logout(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } 
     }
 }
 
-pub fn switch_account(call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn switch_account(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let stored = bb.account.load_accounts()?
     // With two accounts there is only one to switch to, as in gh.
     let at = if stored.accounts.len() == 2 && !call.given("user") {

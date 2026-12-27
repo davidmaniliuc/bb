@@ -1,0 +1,53 @@
+name: ci
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  BLOOD: 0.0.25
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP blood
+          New-Item -ItemType Directory $dir | Out-Null
+          gh release download "v$env:BLOOD" --repo anomalyco/blood --pattern "blood-$env:BLOOD-windows-x86_64.zip" --pattern SHA256SUMS.txt --dir $dir
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile "$dir\install.ps1"
+          & "$dir\install.ps1" -ArchivePath "$dir\blood-$env:BLOOD-windows-x86_64.zip" -ChecksumsPath "$dir\SHA256SUMS.txt" -InstallRoot "$dir\root" -NoPathUpdate
+          "$dir\root\bin" | Out-File -Append $env:GITHUB_PATH
+          "$env:ProgramFiles\LLVM\bin" | Out-File -Append $env:GITHUB_PATH
+      - run: python tools/verify.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bb-windows
+          path: bb.exe
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/blood"
+          mkdir "$dir" "$dir/root" && cd "$dir"
+          archive="blood-$BLOOD-linux-x86_64.tar.gz"
+          gh release download "v$BLOOD" --repo anomalyco/blood --pattern "$archive" --pattern SHA256SUMS.txt
+          grep "  $archive\$" SHA256SUMS.txt | sha256sum -c
+          tar -xzf "$archive" -C root
+          echo "$dir/root" >>"$GITHUB_PATH"
+      - run: python3 tools/verify.py

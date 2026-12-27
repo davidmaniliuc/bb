@@ -3,6 +3,7 @@ namespace bb.platform
 pub fn config_dir() -> str needs { std.sys.Env } fails { bb.Stop } {
     if std.sys.Env.var_non_empty("BB_CONFIG_DIR") is .Some(dir) { return dir }
     if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return std.path.join(dir, "bb") }
+    if std.os.target() is .Windows && std.sys.Env.var_non_empty("APPDATA") is .Some(dir) { return std.path.join(dir, "bb") }
     let home = std.sys.Env.var_non_empty("HOME") ?? fail bb.stop("HOME isn't set, so bb can't find its configuration; set BB_CONFIG_DIR")
     std.path.join(home, ".config/bb")
 }

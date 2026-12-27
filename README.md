@@ -26,7 +26,7 @@ bb api 'repositories/{workspace}/{repo}/pullrequests' --paginate --jq '.values[]
 ## Test
 
 ```sh
-tools/verify.sh
+tools/verify.py
 ```
 
 The end-to-end tests use a stand-in for Bitbucket on your machine and a throwaway keychain, so they never touch your account.

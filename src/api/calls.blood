@@ -33,7 +33,7 @@ pub fn error_text(response: Response) -> str {
 }
 
 /// Calls the API at `path` and answers its JSON, or `Null` when there is no body.
-pub fn call(method: str, path: str, body: Option<std.json.Value>) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bb.Stop } {
+pub fn call(method: str, path: str, body: Option<std.json.Value>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
     let request = Request { method: method.clone(), url: url(path)?, headers: ["Accept: application/json"] }
     if body is .Some(value) {
         let bytes = std.bytes.Bytes.new()
@@ -57,7 +57,7 @@ pub fn check_status(response: Response, url: str) fails { bb.Stop } {
 }
 
 /// Up to `limit` items of the paged collection at `path`.
-pub fn pages(path: str, limit: u64) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bb.Stop } {
+pub fn pages(path: str, limit: u64) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
     let out: Vec<std.json.Value> = []
     let next = path.clone()
     while !next.is_empty() && out.len() < limit {

@@ -1,8 +1,5 @@
 namespace bb.platform
 
-/// What a command may touch: the environment, files, other programs and the terminal.
-pub bundle System = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Tty.Live }
-
 /// What a finished program printed and the status it ended with.
 pub struct Ran {
     code: u8

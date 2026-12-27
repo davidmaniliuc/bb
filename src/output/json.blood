@@ -2,7 +2,7 @@ namespace bb.output
 
 /// Filters `json` with the jq program `filter`, as gh does: text without quotes, one compact
 /// result per line, indented and colored on a terminal.
-pub fn print_jq(json: str, filter: str) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+pub fn print_jq(json: str, filter: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
     let args: Vec<str> = ["-r"]
     if !std.sys.Stdio.is_tty(1) { args.push("-c") }
     args.push(if bb.platform.color_on(1) { "-C" } else { "-M" })
@@ -33,7 +33,7 @@ pub fn json_wanted(command: bb.cli.Command, call: bb.cli.Call) -> Option<Vec<str
 }
 
 /// Prints `value` as `--json` output, through `--jq` when it was given.
-pub fn print_json(value: std.json.Value, call: bb.cli.Call) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+pub fn print_json(value: std.json.Value, call: bb.cli.Call) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
     let text = std.json.encode<std.json.Value>(value)
     if call.text("jq") is .Some(filter) {
         print_jq(text, filter)?

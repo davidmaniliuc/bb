@@ -10,7 +10,7 @@ priv struct Login {
     state: Result<Identity, str>
 }
 
-priv fn examine(account: bb.account.Account, active: bool, env: Option<bb.account.Credential>) -> Login needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn examine(account: bb.account.Account, active: bool, env: Option<bb.account.Credential>) -> Login needs { bb.System } {
     let login = Login {
         name: account.name.clone(),
         active,
@@ -52,7 +52,7 @@ priv fn Login.json(l: Login, show_token: bool) -> std.json.Value {
     bb.json.object(members)
 }
 
-priv fn Login.text(l: Login, show_token: bool) -> str needs { std.sys.Env, std.sys.Stdio } {
+priv fn Login.text(l: Login, show_token: bool) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     let name = bb.platform.styled(l.name, "1", 1)
     match l.state {
         .Ok(identity) => {
@@ -74,7 +74,7 @@ priv fn Login.text(l: Login, show_token: bool) -> str needs { std.sys.Env, std.s
     }
 }
 
-pub fn status(command: bb.cli.Command, call: bb.cli.Call) needs { bb.platform.System } fails { bb.Stop } {
+pub fn status(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let wanted = bb.output.json_wanted(command, call)?
     let logins: Vec<Login> = []
     if (call.text("hostname") ?? bb.HOST).lower() == bb.HOST {
