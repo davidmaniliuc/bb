@@ -2,7 +2,16 @@
 
 A command-line tool for Bitbucket Cloud that works like GitHub's `gh`, written in [Blood](https://github.com/anomalyco/blood).
 
-It's at an early stage. `bb auth` and `bb api` work. Every other `gh` command exists too: it says that it isn't ready yet, or why Bitbucket can't do it.
+It's at an early stage: every command below is tested against a stand-in for Bitbucket and Jira, and not yet against the real ones.
+
+| Works | Over |
+|---|---|
+| `pr`, `repo`, `browse`, `org` | Bitbucket |
+| `run`, `workflow`, `cache`, `secret`, `variable` | Bitbucket Pipelines |
+| `issue`, `label list` | Jira Cloud |
+| `auth`, `api`, `config`, `alias`, `extension`, `completion` | |
+
+Every other `gh` command exists too: it says that it isn't ready yet, or why Bitbucket can't do it and what to use instead. Flags work the same way.
 [docs/PLAN.md](docs/PLAN.md) has the build order.
 
 ## Build
@@ -17,12 +26,16 @@ blood build bb.main -o ./bb
 
 ```sh
 bb auth login
-bb api user --jq .display_name
+bb repo clone WORKSPACE/REPO
+bb pr create --fill
+bb pr checks --watch
+bb run view --log-failed
 bb api 'repositories/{workspace}/{repo}/pullrequests' --paginate --jq '.values[].title'
 ```
 
 `bb auth login` asks whether to log in through your browser or with an Atlassian API token.
 `bb auth login --help` says where to create a token and which scopes it needs.
+For `bb issue`, log in to your Jira site too: `bb auth login --hostname NAME.atlassian.net`.
 
 ### The browser login's app
 
