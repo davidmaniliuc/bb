@@ -18,6 +18,7 @@ def run(*command):
 
 
 run("blood", "pkg", "fetch")
+run(sys.executable, "tools/gen_skill.py", "--check")
 run("blood", "check", "src")
 run("blood", "test")
 target = os.environ.get("BB_TARGET")

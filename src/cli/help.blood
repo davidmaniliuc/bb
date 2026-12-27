@@ -97,6 +97,29 @@ priv fn description(path: str) -> Option<str> {
             For scripts, pass the token on standard input with `--with-token` and `--email`. Leave
             `--email` out for a repository, project or workspace access token.
             """),
+        "skill install" => .Some("""
+            Installs the skill that teaches AI agents to use bb.
+
+            bb asks which agents you use and whether every project should have the skill. In a
+            script, name the agents with `--agent`, separated by commas, and pass `--scope user`
+            for every project. The skill is part of bb, so nothing is downloaded.
+
+            These are the agents. `universal` is the folder that several of them share.
+              github-copilot, claude-code, cursor, codex, gemini-cli, antigravity,
+              antigravity-cli, antigravity2.0, adal, amp, augment, bob, cline, codebuddy,
+              command-code, continue, cortex, crush, deepagents, devin, droid, firebender,
+              goose, grok, iflow-cli, junie, kilo, kimi-cli, kiro-cli, kode, mcpjam,
+              mistral-vibe, mux, neovate, openclaw, opencode, openhands, pi, pochi, qoder, qwen-code,
+              replit, roo, trae, trae-cn, universal, warp, wp-studio, zencoder
+            """),
+        "skill update" => .Some("""
+            Brings the installed copies of bb's skill to the version in this bb: those in your home
+            folder, and those in the current project. `bb update` does this by itself.
+            """),
+        "update" => .Some("""
+            Installs the newest release of bb in the place of this one, and updates the skill for
+            AI agents where it is installed.
+            """),
         _ => .None,
     }
 }
@@ -111,6 +134,7 @@ priv fn examples(path: str) -> Vec<str> {
             "bb api repositories/{workspace}/{repo}/pullrequests/1/comments -f 'content[raw]=Looks good'",
         ],
         "auth login" => ["bb auth login", "bb auth login --web", "bb auth login --with-token --email you@example.com < token.txt", "bb auth login --hostname acme.atlassian.net"],
+        "skill install" => ["bb skill install", "bb skill install --agent claude-code,codex --scope user"],
         _ => [],
     }
 }

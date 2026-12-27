@@ -1,0 +1,7 @@
+namespace bb.commands.update
+
+test "versions compare by number, and only real ones count" {
+    assert is_newer("0.1.10", "0.1.9")
+    assert is_newer("1.0.0", "0.9.9")
+    for old in ["0.1.0", "0.0.9", "0.1", "0.1.1-rc1", "", "x"] { assert !is_newer(old, "0.1.0") }
+}

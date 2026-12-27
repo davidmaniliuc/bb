@@ -1,0 +1,113 @@
+/// The skill that teaches AI agents to use bb, and where each agent looks for skills.
+namespace bb.skills
+
+/// An agent that reads skills. The folders are inside a project and inside the home folder.
+pub struct Agent {
+    id: str
+    name: str
+    project_folder: str
+    home_folder: str
+}
+
+/// The agents of `gh skill install`, in its order: the most used first. The columns are those of `Agent`.
+priv const AGENT_TABLE: str = r#"github-copilot	GitHub Copilot	.agents/skills	.copilot/skills
+claude-code	Claude Code	.claude/skills	.claude/skills
+cursor	Cursor	.agents/skills	.cursor/skills
+codex	Codex	.agents/skills	.agents/skills
+gemini-cli	Gemini CLI	.agents/skills	.gemini/skills
+antigravity	Antigravity	.agents/skills	.gemini/antigravity/skills
+antigravity-cli	Antigravity CLI	.agents/skills	.gemini/antigravity-cli/skills
+antigravity2.0	Antigravity 2.0	.agents/skills	.gemini/config/skills
+adal	AdaL	.adal/skills	.adal/skills
+amp	Amp	.agents/skills	.config/agents/skills
+augment	Augment	.augment/skills	.augment/skills
+bob	IBM Bob	.bob/skills	.bob/skills
+cline	Cline	.agents/skills	.agents/skills
+codebuddy	CodeBuddy	.codebuddy/skills	.codebuddy/skills
+command-code	Command Code	.commandcode/skills	.commandcode/skills
+continue	Continue	.continue/skills	.continue/skills
+cortex	Cortex Code	.cortex/skills	.snowflake/cortex/skills
+crush	Crush	.crush/skills	.config/crush/skills
+deepagents	Deep Agents	.agents/skills	.deepagents/agent/skills
+devin	Devin	.devin/skills	.devin/skills
+droid	Droid	.factory/skills	.factory/skills
+firebender	Firebender	.agents/skills	.firebender/skills
+goose	Goose	.goose/skills	.config/goose/skills
+grok	Grok	.grok/skills	.grok/skills
+iflow-cli	iFlow CLI	.iflow/skills	.iflow/skills
+junie	Junie	.junie/skills	.junie/skills
+kilo	Kilo Code	.kilocode/skills	.kilocode/skills
+kimi-cli	Kimi Code CLI	.agents/skills	.config/agents/skills
+kiro-cli	Kiro CLI	.kiro/skills	.kiro/skills
+kode	Kode	.kode/skills	.kode/skills
+mcpjam	MCPJam	.mcpjam/skills	.mcpjam/skills
+mistral-vibe	Mistral Vibe	.vibe/skills	.vibe/skills
+mux	Mux	.mux/skills	.mux/skills
+neovate	Neovate	.neovate/skills	.neovate/skills
+openclaw	OpenClaw	skills	.openclaw/skills
+opencode	OpenCode	.agents/skills	.config/opencode/skills
+openhands	OpenHands	.openhands/skills	.openhands/skills
+pi	Pi	.pi/skills	.pi/agent/skills
+pochi	Pochi	.pochi/skills	.pochi/skills
+qoder	Qoder	.qoder/skills	.qoder/skills
+qwen-code	Qwen Code	.qwen/skills	.qwen/skills
+replit	Replit	.agents/skills	.config/agents/skills
+roo	Roo Code	.roo/skills	.roo/skills
+trae	Trae	.trae/skills	.trae/skills
+trae-cn	Trae CN	.trae/skills	.trae-cn/skills
+universal	Universal	.agents/skills	.agents/skills
+warp	Warp	.agents/skills	.agents/skills
+wp-studio	WordPress Studio	.agents/skills	.studio/skills
+zencoder	Zencoder	.zencoder/skills	.zencoder/skills"#
+
+pub fn agents() -> Vec<Agent> {
+    let out: Vec<Agent> = []
+    for line in AGENT_TABLE.lines() {
+        let cells = line.split("\t")
+        out.push(Agent { id: cells[0].clone(), name: cells[1].clone(), project_folder: cells[2].clone(), home_folder: cells[3].clone() })
+    }
+    out
+}
+
+pub fn agent(id: str) -> Agent fails { bb.Stop } {
+    let all = agents()
+    for known in all {
+        if known.id == id { return known.clone() }
+    }
+    fail bb.stop("unknown agent ${bb.text.quoted(id)}, valid agents: ${std.text.join([a.id.clone() for a in all], ", ")}")
+}
+
+/// Where the agent keeps the skills of every project. Two agents have a setting that moves it.
+pub fn Agent.home_path(a: Agent) -> str needs { std.sys.Env } fails { bb.Stop } {
+    let setting = match a.id {
+        "claude-code" => "CLAUDE_CONFIG_DIR",
+        "pi" => "PI_CODING_AGENT_DIR",
+        _ => "",
+    }
+    if !setting.is_empty() && std.sys.Env.var_non_empty(setting) is .Some(folder) { return std.path.join(folder, "skills") }
+    std.path.join(bb.platform.home_dir()?, a.home_folder)
+}
+
+/// Whether the agent seems to be in use here: it has a folder of its own in the home folder.
+pub fn Agent.is_used(a: Agent) -> bool needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    // These folders are shared between agents, so they say nothing about one.
+    let is_shared = a.home_folder is ".agents/skills" | ".config/agents/skills"
+    if is_shared && a.id != "codex" { return false }
+    let folder = if a.id == "codex" { std.path.join(bb.platform.home_dir()?, ".codex") } else { std.path.parent(a.home_path()?) catch { _ => return false } }
+    std.sys.Fs.exists(folder) catch { _ => false }
+}
+
+/// The skill's file in the folder of skills `folder`.
+pub fn file_in(folder: str) -> str { std.path.join(folder, "bb/SKILL.md") }
+
+/// The places among `folders` that have bb's skill, each once. One that `gh skill` manages, or
+/// another skill of the same name, isn't bb's to change.
+pub fn installed_in(folders: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for folder in folders {
+        let text = std.sys.Fs.read_text(file_in(folder)) catch { _ => "" }
+        let is_ours = text.contains("name: bb\n") && text.contains("Bitbucket Cloud") && !text.contains("\n    github-")
+        if is_ours && !out.contains(folder) { out.push(folder.clone()) }
+    }
+    out
+}

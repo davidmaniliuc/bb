@@ -69,11 +69,14 @@ main() {
         done
     fi
 
+    # `bb update` runs this too, and needs no advice.
+    if [ "${BB_UPDATING:-}" = 1 ]; then return; fi
     command -v git >/dev/null || echo "bb also needs git, which isn't installed."
     case ":$PATH:" in
         *":$dir:"*) echo "Next, log in: bb auth login" ;;
         *) printf '%s isn'\''t on your PATH. Add this line to your shell'\''s profile:\n  export PATH="%s:$PATH"\nThen log in: bb auth login\n' "$dir" "$dir" ;;
     esac
+    [ "${BB_SKILL:-}" = 1 ] || echo "To teach your AI agents to use bb: bb skill install"
 }
 
 main

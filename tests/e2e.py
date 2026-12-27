@@ -7,10 +7,12 @@ Needs ./bb (`blood build bb.main -o ./bb`). Nothing leaves the machine and no re
 touched: each test has its own home folder, git configuration and, on macOS, keychain.
 """
 import base64
+import hashlib
 import http.server
 import json
 import os
 import pathlib
+import platform
 import re
 import shlex
 import shutil
@@ -53,6 +55,11 @@ class Bitbucket(http.server.BaseHTTPRequestHandler):
     def handle_any(self):
         url = urlsplit(self.path)
         path = url.path.removeprefix("/2.0")
+        if path.startswith("/github/"):
+            # Not the API: releases are public, and no credential may go there.
+            self.server.seen.append({"method": self.command, "path": path, "auth": self.headers.get("Authorization")})
+            answer = self.server.answers.get((self.command, path), (404, None))
+            return self.reply(*answer)
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.seen.append({
             "method": self.command, "path": path, "query": parse_qs(url.query, keep_blank_values=True),
@@ -1572,6 +1579,112 @@ class Settings(Work):
 
 
 class Skill(Case):
+    def setUp(self):
+        super().setUp()
+        self.env["USERPROFILE"] = str(self.home)
+        self.text = (ROOT / "skills/bb/SKILL.md").read_text(encoding="utf-8")
+
+    def copies(self):
+        return sorted(p.parent.parent.relative_to(self.home).as_posix() for p in self.home.glob("**/bb/SKILL.md"))
+
+    def test_install_by_flags(self):
+        self.bb("skill", "install", "--agent", "claude-code,codex", "--agent", "universal", "--scope", "user")
+        self.assertEqual(self.copies(), [".agents/skills", ".claude/skills"])
+        self.assertEqual((self.home / ".claude/skills/bb/SKILL.md").read_text(encoding="utf-8"), self.text)
+        self.assertIn("pass `--scope user`", self.bb("skill", "install", "--agent", "cursor", code=1).stderr)
+        self.git_repo()
+        (self.repo / "sub").mkdir()
+        self.bb("skill", "install", "--agent", "cursor", cwd=self.repo / "sub")
+        self.bb("skill", "install", "--dir", str(self.home / "mine"))
+        self.bb("skill", "install", "--agent", "claude-code", "--scope", "user", env={"CLAUDE_CONFIG_DIR": str(self.home / "moved")})
+        self.assertEqual(self.copies(), [".agents/skills", ".claude/skills", "mine", "moved/skills", "work/.agents/skills"])
+
+    def test_install_refusals(self):
+        self.assertIn("`--agent` is required", self.bb("skill", "install", code=1).stderr)
+        self.assertIn('unknown argument "acme/skills"', self.bb("skill", "install", "acme/skills", code=1).stderr)
+        self.assertIn("valid values are {project|user}", self.bb("skill", "install", "--agent", "codex", "--scope", "all", code=1).stderr)
+        known = self.bb("skill", "install", "--agent", "zed", code=1).stderr.split("valid agents: ")[1].strip()
+        self.assertIn(known, re.sub(r"\s+", " ", self.bb("skill", "install", "--help").stdout))
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_install_asks(self):
+        import pty
+        self.git_repo()
+        for folder in (".claude", ".config/goose"):
+            (self.home / folder).mkdir(parents=True)
+        for typed, wanted in {"\n\n": [".claude/skills", ".config/goose/skills"], "3, 1\n2\n": ["work/.agents/skills", "work/.claude/skills"]}.items():
+            terminal, inside = pty.openpty()
+            os.write(terminal, typed.encode())
+            running = subprocess.Popen([BB, "skill", "install"], env={**self.env, "NO_COLOR": "1"}, cwd=self.repo, stdin=inside, stdout=inside, stderr=inside)
+            os.close(inside)
+            shown = b""
+            try:
+                while more := os.read(terminal, 4096):
+                    shown += more
+            except OSError:
+                pass
+            os.close(terminal)
+            self.assertEqual(running.wait(60), 0, shown.decode())
+            self.assertIn("1. Claude Code (found here)\r\n  2. Goose (found here)\r\n  3. GitHub Copilot\r\n", shown.decode())
+            self.assertEqual(self.copies(), wanted)
+            for folder in wanted:
+                shutil.rmtree(self.home / folder / "bb")
+
+    def test_update_changes_only_our_copies(self):
+        old = self.text.replace("## Search", "## Old")
+        for folder, text in {".claude": old, ".cursor": self.text, ".agents": old.replace("license: 0BSD", "metadata:\n    github-path: skills/bb"), ".goose": "---\nname: bb\n---\nBaby books"}.items():
+            place = self.home / folder / "skills/bb"
+            place.mkdir(parents=True)
+            (place / "SKILL.md").write_text(text, encoding="utf-8", newline="\n")
+        said = self.bb("skill", "update").stderr
+        self.assertEqual((said.count("Updated the bb skill"), said.count("up to date"), said.count("\n")), (1, 1, 2), said)
+        self.assertEqual((self.home / ".claude/skills/bb/SKILL.md").read_text(encoding="utf-8"), self.text)
+        self.assertIn("github-path", (self.home / ".agents/skills/bb/SKILL.md").read_text(encoding="utf-8"))
+
+    def release(self, tag):
+        self.server.answers["GET", "/github/releases/latest"] = (302, None, "text/html", [("Location", f"https://github.com/davidmaniliuc/bb/releases/tag/{tag}")])
+
+    def test_update_bb(self):
+        """The release is made of this same bb, so the version it reports doesn't change."""
+        name = "bb-windows-x86_64" if WINDOWS else {"Darwin": "bb-macos-", "Linux": "bb-linux-"}[platform.system()] + ("arm64" if platform.machine() in ("arm64", "aarch64") else "x86_64")
+        subprocess.run([sys.executable, ROOT / "tools/package.py", name, BB, self.home / "dist"], check=True, capture_output=True)
+        archive = next((self.home / "dist").iterdir())
+        sums = self.home / "dist/SHA256SUMS"
+        sums.write_text(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        self.env["BB_DOWNLOAD_URL"] = (self.home / "dist").as_uri()
+        self.release("v99.0.0")
+        script = "install.ps1" if WINDOWS else "install.sh"
+        self.server.answers["GET", f"/github/v99.0.0/{script}"] = (200, (ROOT / script).read_bytes(), "text/plain")
+        folder = self.home / "it's here"
+        folder.mkdir()
+        mine = folder / BB.name
+        shutil.copy2(BB, mine)
+        before = mine.stat().st_ino
+        self.bb("skill", "install", "--agent", "claude-code", "--scope", "user")
+        (self.home / ".claude/skills/bb/SKILL.md").write_text(self.text + "old\n", encoding="utf-8", newline="\n")
+
+        def update():
+            return subprocess.run([mine, "update"], env=self.env | {"BB_TOKEN": TOKEN}, cwd=self.repo, capture_output=True, encoding="utf-8", timeout=120)
+        done = update()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("to 99.0.0", done.stderr)
+        self.assertIn("it's here\n", done.stdout)
+        self.assertNotIn("log in", done.stdout)
+        self.assertNotEqual(mine.stat().st_ino, before)
+        self.assertIn("Updated the bb skill", done.stderr)
+        self.assertEqual({s["auth"] for s in self.server.seen}, {None})
+        sums.write_text(f"{'0' * 64}  {archive.name}\n")
+        done = update()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("checksum", done.stdout + done.stderr)
+        self.assertEqual(subprocess.run([mine, "--version"], capture_output=True).returncode, 0)
+
+    def test_nothing_newer(self):
+        self.release("v0.0.1")
+        self.assertIn("is the newest version", self.bb("update").stderr)
+        self.release("v9.9.9/../../evil")
+        self.assertIn("can't tell which release", self.bb("update", code=1).stderr)
+
     def test_its_commands_and_flags_work(self):
         text = (ROOT / "skills/bb/SKILL.md").read_text(encoding="utf-8")
         lines = [line for block in re.findall(r"```sh\n(.*?)```", text, re.S) for line in block.splitlines()]

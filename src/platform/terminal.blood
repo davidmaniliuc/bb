@@ -107,6 +107,23 @@ pub fn choose(question: str, options: Vec<str>) -> u64 needs { std.sys.Env, std.
     picked - 1
 }
 
+/// Lets a person pick any number of `options`, and returns their places in the list. `usual` are
+/// those to take when the answer is empty.
+pub fn choose_several(question: str, options: Vec<str>, usual: Vec<u64>) -> Vec<u64> needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+    for i in 0..options.len() { print("  ${i + 1}. ${options[i]}\n")? }
+    let fallback = std.text.join(["${i + 1}" for i in usual], ",")
+    let out: Vec<u64> = []
+    while out.is_empty() {
+        let answer = ask("$question Numbers, separated by commas:", fallback)?
+        for word in bb.text.comma_list(answer.replace(" ", ",")) {
+            let picked = std.num.parse_u64(word) ?? 0
+            if picked == 0 || picked > options.len() { fail bb.stop("${bb.text.quoted(word)} isn't one of the choices") }
+            if !out.contains(picked - 1) { out.push(picked - 1) }
+        }
+    }
+    out
+}
+
 /// Starts a screen that replaces the previous one, on a terminal.
 pub fn refresh_screen(note: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
     if !std.sys.Stdio.is_tty(1) { return }

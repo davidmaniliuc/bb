@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Put the built bb, its licences and its skill in the archive that people download.
 
-usage: tools/package.py NAME [BINARY]
+usage: tools/package.py NAME [BINARY [FOLDER]]
 
 NAME is the archive's name without its ending, such as bb-linux-x86_64. BINARY is ./bb unless given.
-Writes dist/NAME.tar.gz, or .zip for Windows, with everything in a folder called NAME.
+Writes NAME.tar.gz, or .zip for Windows, in FOLDER (dist unless given), with everything in a folder called NAME.
 """
 import pathlib
 import shutil
@@ -23,5 +23,6 @@ with tempfile.TemporaryDirectory() as tmp:
     for file in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
         shutil.copy2(ROOT / file, folder)
     shutil.copytree(ROOT / "skills", folder / "skills")
-    (ROOT / "dist").mkdir(exist_ok=True)
-    print(shutil.make_archive(str(ROOT / "dist" / name), "zip" if windows else "gztar", tmp, name))
+    out = pathlib.Path(sys.argv[3]) if len(sys.argv) > 3 else ROOT / "dist"
+    out.mkdir(exist_ok=True)
+    print(shutil.make_archive(str(out / name), "zip" if windows else "gztar", tmp, name))

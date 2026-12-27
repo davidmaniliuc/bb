@@ -10,7 +10,7 @@ It's at an early stage: every command below is tested against a stand-in for Bit
 | `run`, `workflow`, `cache`, `secret`, `variable` | Bitbucket Pipelines |
 | `issue`, `label list`, `search issues` | Jira Cloud |
 | `status` | Both |
-| `auth`, `api`, `config`, `alias`, `extension`, `completion` | |
+| `auth`, `api`, `config`, `alias`, `extension`, `completion`, `skill install`, `update` | |
 
 Every other `gh` command exists too: it says that it isn't ready yet, or why Bitbucket can't do it and what to use instead. Flags work the same way.
 [docs/PLAN.md](docs/PLAN.md) has the build order.
@@ -29,17 +29,18 @@ Windows, in PowerShell:
 irm https://raw.githubusercontent.com/davidmaniliuc/bb/main/install.ps1 | iex
 ```
 
-Run it again to update. The first lines of each script list its settings, such as the version and the folder. bb needs `git` and `curl`, and on a Mac, macOS 15 or later.
+`bb update` gets the newest release later. The first lines of each script list its settings, such as the version and the folder. bb needs `git` and `curl`, and on a Mac, macOS 15 or later.
 
 ### For AI agents
 
-[skills/bb](skills/bb/SKILL.md) is a skill that teaches coding agents to use bb. The installer adds it for Claude Code and for the agents that read `~/.agents/skills`:
+bb comes with [a skill](skills/bb/SKILL.md) that teaches coding agents to use it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/davidmaniliuc/bb/main/install.sh | BB_SKILL=1 sh
+bb skill install
 ```
 
-On Windows, run `$env:BB_SKILL = 1` first. For other agents, or a single project, use `gh skill install davidmaniliuc/bb bb`.
+It asks which agents you use, and knows about 40 of them. In a script, name them: `bb skill install --agent claude-code,codex --scope user`.
+`bb update` updates the skill too.
 
 ## Build
 

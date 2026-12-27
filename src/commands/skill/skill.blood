@@ -1,0 +1,80 @@
+/// `bb skill`: puts bb's own skill where AI agents look for one.
+namespace bb.commands.skill
+
+pub fn install(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let folders: Vec<str> = []
+    if call.text("dir") is .Some(folder) {
+        folders.push(folder)
+    } else {
+        let agents = if call.given("agent") { [bb.skills.agent(id)? for id in call.list("agent")] } else { ask_agents()? }
+        if agents.is_empty() { fail bb.misuse("`--agent` needs the name of an agent") }
+        let project = project_folder()
+        // Like gh, a script gets the project unless it says otherwise.
+        let scope = call.text("scope") ?? if !bb.platform.can_prompt() { "project" } else if project.is_none() { "user" } else { ask_scope()? }
+        if !(scope is "project" | "user") { fail bb.misuse("invalid argument ${bb.text.quoted(scope)} for \"--scope\" flag: valid values are {project|user}") }
+        for agent in agents {
+            let folder = if scope == "user" {
+                agent.home_path()?
+            } else {
+                std.path.join(project.clone() ?? fail bb.stop("this isn't a git repository, so there is no project to install in; pass `--scope user`"), agent.project_folder)
+            }
+            if !folders.contains(folder) { folders.push(folder) }
+        }
+    }
+    for folder in folders {
+        bb.platform.done("Installed the bb skill in ${write_to(folder)?}")
+    }
+}
+
+/// Asks which agents to install for. The ones in use here come first, and are the usual answer.
+priv fn ask_agents() -> Vec<bb.skills.Agent> needs { bb.System } fails { bb.Stop } {
+    if !bb.platform.can_prompt() { fail bb.misuse("`--agent` is required when bb can't ask, for example `bb skill install --agent claude-code --scope user`") }
+    let all = bb.skills.agents()
+    let offered: Vec<bb.skills.Agent> = []
+    for agent in all {
+        if agent.is_used()? { offered.push(agent.clone()) }
+    }
+    let used = offered.len()
+    for agent in all.slice(0, 5) {
+        if !offered.any({ a => a.id == agent.id }) { offered.push(agent.clone()) }
+    }
+    let labels = [if i < used { "${offered[i].name} (found here)" } else { offered[i].name.clone() } for i in 0..offered.len()]
+    bb.platform.print("`bb skill install --help` lists more agents, for `--agent`.\n")?
+    let picked = bb.platform.choose_several("Which agents do you use?", labels, [i for i in 0..used])?
+    [offered[i].clone() for i in picked]
+}
+
+priv fn ask_scope() -> str needs { bb.System } fails { bb.Stop } {
+    let picked = bb.platform.choose("Where should they have it?", ["In every project", "Only in this project"])?
+    if picked == 0 { "user" } else { "project" }
+}
+
+/// The top folder of the git repository around the current folder.
+priv fn project_folder() -> Option<str> needs { bb.System } {
+    let folder = bb.platform.git(["rev-parse", "--show-toplevel"]) catch { _ => return .None }
+    if folder.is_empty() { .None } else { .Some(folder) }
+}
+
+priv fn write_to(folder: str) -> str needs { bb.System } fails { bb.Stop } {
+    bb.platform.save(bb.skills.SKILL, bb.skills.file_in(folder), "", true)?
+}
+
+/// Brings every copy that bb finds to this version.
+pub fn update() needs { bb.System } fails { bb.Stop } {
+    let folders: Vec<str> = []
+    let project = project_folder()
+    for agent in bb.skills.agents() {
+        folders.push(agent.home_path()?)
+        if project is .Some(top) { folders.push(std.path.join(top, agent.project_folder)) }
+    }
+    let found = bb.skills.installed_in(folders)
+    if found.is_empty() { return bb.platform.nothing("the bb skill isn't installed; `bb skill install` does that") }
+    for folder in found {
+        let path = bb.skills.file_in(folder)
+        if (std.sys.Fs.read_text(path) catch { _ => "" }) == bb.skills.SKILL {
+            bb.platform.done("The bb skill in $path is up to date")
+        } else {
+            bb.platform.done("Updated the bb skill in ${write_to(folder)?}")
+        }
+    }
+}

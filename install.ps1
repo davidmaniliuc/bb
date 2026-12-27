@@ -54,6 +54,9 @@
             }
         }
 
+        # `bb update` runs this too, and needs neither the PATH nor advice.
+        if ($env:BB_UPDATING -eq '1') { return }
+
         # Read the user's PATH unexpanded, so that entries such as %USERPROFILE%\bin stay as they are.
         $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
         try {
@@ -69,6 +72,7 @@
 
         if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Host "bb also needs git: https://git-scm.com/downloads/win" }
         Write-Host 'Next, log in: bb auth login'
+        if ($env:BB_SKILL -ne '1') { Write-Host 'To teach your AI agents to use bb: bb skill install' }
     } finally {
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }

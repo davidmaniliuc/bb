@@ -7,3 +7,8 @@ pub fn config_dir() -> str needs { std.sys.Env } fails { bb.Stop } {
     let home = std.sys.Env.var_non_empty("HOME") ?? fail bb.stop("HOME isn't set, so bb can't find its configuration; set BB_CONFIG_DIR")
     std.path.join(home, ".config/bb")
 }
+
+pub fn home_dir() -> str needs { std.sys.Env } fails { bb.Stop } {
+    if std.os.target() is .Windows && std.sys.Env.var_non_empty("USERPROFILE") is .Some(dir) { return dir }
+    std.sys.Env.var_non_empty("HOME") ?? fail bb.stop("bb can't find your home folder: HOME isn't set")
+}

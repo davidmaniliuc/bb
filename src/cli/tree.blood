@@ -30,10 +30,13 @@ pub struct Tree {
 }
 
 /// What bb has and gh's help pages don't show, in the format of `COMMAND_TABLE`.
-/// A `C` row for a known command adds flags to it.
+/// A `C` row for a known command adds flags to it, and replaces its usage and summary if it has any.
 priv const EXTRA_TABLE: str = r#"C	auth git-credential		HIDDEN	bb auth git-credential {get|store|erase}	Implements git credential helper protocol
 C	auth login
-F	e	email	string	The Atlassian account email that owns the API token"#
+F	e	email	string	The Atlassian account email that owns the API token
+C	skill install	add	AVAILABLE COMMANDS	bb skill install [flags]	Teach your AI agents to use bb
+C	skill update		AVAILABLE COMMANDS	bb skill update	Update bb's skill where it is installed
+C	update		ADDITIONAL COMMANDS	bb update	Update bb to the newest release"#
 
 /// Every command bb knows, with gh's names, aliases and flags.
 pub fn command_tree() -> Tree {
@@ -58,6 +61,9 @@ priv fn read_table(mut tree: Tree, table: str) {
                         usage: cells[4].clone(),
                         summary: cells[5].clone(),
                     })
+                } else if cells.len() > 5 {
+                    tree.commands[at].usage = cells[4].clone()
+                    tree.commands[at].summary = cells[5].clone()
                 }
             },
             "F" => tree.commands[at].flags.push(Flag {

@@ -1,0 +1,76 @@
+/// `bb update`: replaces bb with its newest release, through that release's own install script.
+namespace bb.commands.update
+
+pub fn update() needs { bb.System } fails { bb.Stop } {
+    let program = std.os.self_path() catch { _ => fail bb.stop("bb can't tell where it is installed; run the install script again") }
+    let newest = newest_version()?
+    if is_newer(newest, bb.VERSION) {
+        bb.platform.done("Updating bb ${bb.VERSION} to $newest")
+        run_installer(newest, std.path.parent(program) catch { _ => "." })?
+    } else {
+        bb.platform.done("bb ${bb.VERSION} is the newest version")
+    }
+    // The program at that path is the new one by now, and has the new skill.
+    let code = bb.platform.run_attached(program, ["skill", "update"], [])?
+    if code != 0 { fail bb.silent(code) }
+}
+
+/// The three numbers of a version such as `0.1.0`.
+priv fn numbers(version: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for word in version.split(".") { out.push(std.num.parse_u64(word) catch { _ => return .None }) }
+    if out.len() == 3 { .Some(out) } else { .None }
+}
+
+priv fn is_newer(version: str, than: str) -> bool {
+    let (a, b) = (numbers(version) ?? return false, numbers(than) ?? return false)
+    for i in 0..3 {
+        if a[i] != b[i] { return a[i] > b[i] }
+    }
+    false
+}
+
+/// The releases' address, or a folder of the test server.
+priv fn site() -> str needs { std.sys.Env } fails { bb.Stop } {
+    if std.sys.Env.var_non_empty("BB_API_URL").is_none() { return "https://github.com/davidmaniliuc/bb" }
+    bb.api.base()?.replace("/2.0", "/github")
+}
+
+/// What `url` answers. These requests never carry a credential.
+priv fn fetch(url: str, options: Vec<str>) -> str needs { std.sys.Process } fails { bb.Stop } {
+    let args: Vec<str> = ["-q", "-fsS", "--connect-timeout", "30", "--proto", if url.starts_with("https://") { "=https" } else { "=http" }]
+    for option in options { args.push(option.clone()) }
+    args.push(url.clone())
+    let ran = bb.platform.run("curl", args, "")?
+    if ran.code != 0 { fail bb.stop("couldn't get $url: ${ran.err.trim()}") }
+    ran.text()
+}
+
+/// GitHub sends `releases/latest` on to the address of the newest release, which ends in its tag.
+priv fn newest_version() -> str needs { bb.System } fails { bb.Stop } {
+    for line in fetch("${site()?}/releases/latest", ["-i"])?.lines() {
+        let (name, value) = bb.text.cut(line, ":")
+        if name.lower() != "location" { continue }
+        let (_, tag) = bb.text.cut(value ?? "", "/releases/tag/v")
+        let version = (tag ?? "").trim()
+        // It becomes part of an address, so it has to be a version and nothing else.
+        if numbers(version).is_some() { return version }
+    }
+    fail bb.stop("bb can't tell which release is the newest; see ${site()?}/releases")
+}
+
+priv fn run_installer(version: str, folder: str) needs { bb.System } fails { bb.Stop } {
+    let is_windows = std.os.target() is .Windows
+    let file = if is_windows { "install.ps1" } else { "install.sh" }
+    let from = site()?.replace("https://github.com/", "https://raw.githubusercontent.com/")
+    let script = fetch("$from/v$version/$file", [])?
+    let settings: Vec<(str, str)> = [("BB_VERSION", version.clone()), ("BB_INSTALL_DIR", folder.clone()), ("BB_UPDATING", "1"), ("BB_SKILL", "0"), ("BB_INSTALL_SCRIPT", script)]
+    let code = if is_windows {
+        // PowerShell 7 leaves its own modules in the environment, which Windows PowerShell can't load.
+        let command = "$$env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine'); Invoke-Expression $$env:BB_INSTALL_SCRIPT"
+        bb.platform.run_attached("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], settings)?
+    } else {
+        bb.platform.run_attached("sh", ["-c", "eval \"$$BB_INSTALL_SCRIPT\""], settings)?
+    }
+    if code != 0 { fail bb.stop("bb wasn't updated") }
+}

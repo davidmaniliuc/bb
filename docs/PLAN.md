@@ -66,6 +66,13 @@ Version 2, because it takes plain text and version 3 only takes Atlassian's docu
 - Closing an issue means following its workflow, so `Issue.close` picks among the steps the workflow offers.
 - Still to confirm against a real site: both kinds of token, and the direction of `Blocks` links.
 
+## Updates and the skill
+
+- `bb update` isn't in gh. It downloads the newest release's own `install.sh` or `install.ps1` and runs it on the folder bb is in, so there is one way to install.
+  The new bb then runs `bb skill update`.
+- `bb skill install` installs only bb's own skill. The agents and folders in `src/skills/agents.blood` are those of gh 2.108.0 (`internal/skills/registry`).
+- `bb skill update` leaves alone a copy that `gh skill` installed, which has GitHub's details in its header.
+
 ## Command mapping
 
 | gh | Bitbucket |
