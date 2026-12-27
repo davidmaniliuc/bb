@@ -1,0 +1,25 @@
+namespace bb.jira
+
+test "issues are named the ways people write them" {
+    let site = Site { host: "acme.atlassian.net", cloud_id: "", who: bb.account.Credential { token: "", email: "", source: "" } }
+    let project = Project { site, key: "SHOP" }
+    for text in ["12", "#12", "SHOP-12", "shop-12", "https://acme.atlassian.net/browse/SHOP-12", "https://acme.atlassian.net/browse/SHOP-12?focusedCommentId=3"] {
+        assert project.issue_key(text)? == "SHOP-12"
+    }
+    for text in ["", "abc", "SHOP-", "../x-1", "https://evil.example/browse/SHOP-12"] {
+        assert (try project.issue_key(text)).is_err()
+    }
+}
+
+test "only Jira Cloud addresses count as sites" {
+    assert is_site("acme.atlassian.net")
+    assert is_site("acme-2.atlassian.net")
+    for host in ["atlassian.net", ".atlassian.net", "a.b.atlassian.net", "acme.atlassian.net.evil.example", "x@acme.atlassian.net", "acme/.atlassian.net"] {
+        assert !is_site(host)
+    }
+}
+
+test "Jira's times read like the others" {
+    assert read_time("2026-03-10T14:00:00.000+0200") == "2026-03-10T14:00:00.000+02:00"
+    assert read_time("") == ""
+}

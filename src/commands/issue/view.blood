@@ -1,0 +1,84 @@
+namespace bb.commands.issue
+
+/// The issue the command's first argument names.
+priv fn chosen(call: bb.cli.Call) -> bb.jira.Issue needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let project = bb.jira.project(call)?
+    project.site.load(project.issue_key(call.args[0])?)?
+}
+
+pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let issue = chosen(call)?
+    if call.on("web") { return bb.platform.open_browser(issue.web_url())? }
+    if wanted is .Some(fields) { return bb.output.print_json(issue.export(fields)?, call)? }
+    let remarks = [remark(c) for c in issue.comments()?]
+    if std.sys.Stdio.is_tty(1) { return show_for_people(issue, remarks, call.on("comments"))? }
+    if call.on("comments") {
+        for r in remarks { bb.platform.print(r.raw())? }
+        return
+    }
+    let children = issue.children()?
+    let done = bb.jira.closed_among(children)
+    let lines = [
+        ("title", issue.title()),
+        ("state", issue.state()),
+        ("author", issue.author()),
+        ("labels", std.text.join(issue.labels(), ", ")),
+        ("comments", "${remarks.len()}"),
+        ("assignees", issue.assignee()),
+        ("projects", ""),
+        ("milestone", std.text.join(issue.versions(), ", ")),
+        ("issue-type", issue.kind()),
+        ("parent", bb.json.text_at(issue.data, "fields.parent.key")),
+        ("sub-issues", std.text.join([child.key() for child in children], ", ")),
+        ("sub-issues-completed", if children.is_empty() { "" } else { "$done/${children.len()}" }),
+        ("blocked-by", std.text.join([link.issue.key() for link in issue.blocks(true)], ", ")),
+        ("blocking", std.text.join([link.issue.key() for link in issue.blocks(false)], ", ")),
+        ("number", issue.key()),
+    ]
+    for line in lines { bb.platform.print("${line.0}:\t${line.1}\n")? }
+    bb.platform.print("--\n${issue.body()}\n")?
+}
+
+priv fn remark(comment: std.json.Value) -> bb.commands.talk.Remark {
+    let created = bb.json.text_at(comment, "created")
+    bb.commands.talk.Remark {
+        author: bb.json.text_at(comment, "author.displayName"),
+        created_on: bb.jira.read_time(created),
+        is_edited: bb.json.text_at(comment, "updated") != created,
+        text: bb.json.text_at(comment, "body"),
+    }
+}
+
+priv fn show_for_people(issue: bb.jira.Issue, remarks: Vec<bb.commands.talk.Remark>, with_comments: bool) needs { bb.System } fails { bb.Stop } {
+    let status = bb.platform.styled(bb.json.text_at(issue.data, "fields.status.name"), if issue.is_closed() { "35" } else { "32" }, 1)
+    let out = "${bb.platform.styled(issue.title(), "1", 1)} ${issue.key()}\n"
+    out.push("${bb.platform.styled(issue.kind(), "90", 1)} · $status • ${issue.author()} opened ${bb.text.ago(issue.created_at(), std.sys.Clock.wall())} • ${bb.text.plural(remarks.len(), "comment")}\n")
+    let parent = bb.json.value_at(issue.data, "fields.parent")
+    let facts = [
+        ("Assignees", issue.assignee()),
+        ("Labels", std.text.join(issue.labels(), ", ")),
+        ("Parent", if parent is .Null { "" } else { "${bb.json.text_at(parent, "key")} ${bb.json.text_at(parent, "fields.summary")}" }),
+        ("Blocked by", std.text.join(["${link.issue.key()} ${link.issue.title()}" for link in issue.blocks(true)], ", ")),
+        ("Blocking", std.text.join(["${link.issue.key()} ${link.issue.title()}" for link in issue.blocks(false)], ", ")),
+        ("Milestone", std.text.join(issue.versions(), ", ")),
+    ]
+    for fact in facts {
+        if !fact.1.is_empty() { out.push("${bb.platform.styled("${fact.0}:", "1", 1)} ${fact.1}\n") }
+    }
+    let body = issue.body().trim()
+    out.push(if body.is_empty() { "\n  ${bb.platform.styled("No description provided", "90", 1)}\n\n\n" } else { "\n${bb.commands.talk.indented(body)}\n\n" })
+    let children = issue.children()?
+    if !children.is_empty() {
+        let done = bb.jira.closed_among(children)
+        out.push("${bb.platform.styled("Sub-issues", "1", 1)} · $done/${children.len()} (${done * 100 / children.len()}%)\n")
+        for child in children {
+            out.push("${if child.is_closed() { bb.platform.styled("Closed", "35", 1) } else { bb.platform.styled("Open", "32", 1) }} ${child.key()} ${child.title()}\n")
+        }
+        out.push("\n")
+    }
+    out.push(bb.commands.talk.conversation(remarks, with_comments))
+    out.push("${bb.platform.styled("View this issue on Jira: ${issue.web_url()}", "90", 1)}\n")
+    bb.platform.print(out)?
+}

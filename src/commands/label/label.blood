@@ -1,0 +1,41 @@
+/// `bb label`: Jira's labels, which are plain words shared by a whole site.
+namespace bb.commands.label
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    let wanted = bb.output.json_wanted(command, call)?
+    let site = bb.jira.site()?
+    let words = (call.text("search") ?? "").lower()
+    let found: Vec<str> = []
+    let seen: u64 = 0
+    loop {
+        let page = site.call("GET", "label?startAt=$seen&maxResults=1000", .None)?
+        let names = bb.json.list_at(page, "values")
+        seen += names.len()
+        for name in names {
+            if bb.json.text_of(name).lower().contains(words) { found.push(bb.json.text_of(name)) }
+        }
+        if names.is_empty() || bb.json.text_at(page, "isLast") == "true" { break }
+    }
+    let total = found.len()
+    if total > limit { found = found.slice(0, limit) }
+    if wanted is .Some(fields) {
+        return bb.output.print_json(bb.json.array([bb.json.object([(field.clone(), match field {
+            "id" | "name" => bb.json.string(name),
+            "isDefault" => bb.json.boolean(false),
+            "createdAt" | "updatedAt" => std.json.Value.Null,
+            _ => bb.json.string(""),
+        }) for field in fields]) for name in found]), call)?
+    }
+    let tty = std.sys.Stdio.is_tty(1)
+    if found.is_empty() {
+        if tty { std.sys.Stdio.eprintln("there are no labels on ${site.host}") }
+        return
+    }
+    if tty { bb.platform.print("\nShowing ${found.len()} of ${bb.text.plural(total, "label")} on ${site.host}\n\n")? }
+    // Jira's labels have no description and no color, so those columns stay empty in scripts.
+    let table = bb.output.Table { headers: ["name"] }
+    for name in found { table.rows.push(if tty { [bb.output.plain(name)] } else { [bb.output.plain(name), bb.output.plain(""), bb.output.plain("")] }) }
+    bb.output.print_table(table)?
+}

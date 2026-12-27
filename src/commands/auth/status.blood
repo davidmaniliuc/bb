@@ -2,6 +2,7 @@ namespace bb.commands.auth
 
 /// One login as `bb auth status` reports it. `state` is why it can't be used, or what the API says.
 priv struct Login {
+    host: str
     name: str
     active: bool
     protocol: str
@@ -12,6 +13,7 @@ priv struct Login {
 
 priv fn examine(account: bb.account.Account, active: bool, env: Option<bb.account.Credential>) -> Login needs { bb.System } {
     let login = Login {
+        host: account.host.clone(),
         name: account.name.clone(),
         active,
         protocol: account.git_protocol.clone(),
@@ -23,7 +25,7 @@ priv fn examine(account: bb.account.Account, active: bool, env: Option<bb.accoun
         let who = env.clone() ?? bb.account.stored_credential(account)?
         login.source = who.source.clone()
         login.token = who.token.clone()
-        let identity = identify(who)?
+        let identity = identify(account.host, who)?
         if login.name.is_empty() { login.name = identity.user.clone() }
         login.state = .Ok(identity)
     } catch {
@@ -35,7 +37,7 @@ priv fn examine(account: bb.account.Account, active: bool, env: Option<bb.accoun
 
 priv fn Login.json(l: Login, show_token: bool) -> std.json.Value {
     let members: Vec<(str, std.json.Value)> = [
-        ("active", bb.json.boolean(l.active)), ("host", bb.json.string(bb.HOST)), ("login", bb.json.string(l.name)),
+        ("active", bb.json.boolean(l.active)), ("host", bb.json.string(l.host)), ("login", bb.json.string(l.name)),
         ("tokenSource", bb.json.string(l.source)), ("gitProtocol", bb.json.string(l.protocol)),
     ]
     match l.state {
@@ -56,7 +58,7 @@ priv fn Login.text(l: Login, show_token: bool) -> str needs { std.sys.Env, std.s
     let name = bb.platform.styled(l.name, "1", 1)
     match l.state {
         .Ok(identity) => {
-            let out = "  ${bb.platform.styled("✓", "32", 1)} Logged in to ${bb.HOST} account $name (${l.source})\n"
+            let out = "  ${bb.platform.styled("✓", "32", 1)} Logged in to ${l.host} account $name (${l.source})\n"
             out.push("  - Active account: ${l.active}\n")
             out.push("  - Git operations protocol: ${l.protocol}\n")
             out.push("  - Token: ${if show_token { l.token.clone() } else { masked(l.token) }}\n")
@@ -65,10 +67,10 @@ priv fn Login.text(l: Login, show_token: bool) -> str needs { std.sys.Env, std.s
             out
         },
         .Err(problem) => {
-            let out = "  ${bb.platform.styled("X", "31", 1)} Failed to log in to ${bb.HOST} account $name (${l.source})\n"
+            let out = "  ${bb.platform.styled("X", "31", 1)} Failed to log in to ${l.host} account $name (${l.source})\n"
             out.push("  - Active account: ${l.active}\n")
             out.push("  - $problem\n")
-            out.push("  - To re-authenticate, run: bb auth login\n")
+            out.push("  - To re-authenticate, run: bb auth login${if l.host == bb.HOST { "" } else { " --hostname ${l.host}" }}\n")
             out
         },
     }
@@ -76,33 +78,50 @@ priv fn Login.text(l: Login, show_token: bool) -> str needs { std.sys.Env, std.s
 
 pub fn status(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let wanted = bb.output.json_wanted(command, call)?
+    let stored = bb.account.load_accounts()?
+    let hosts = stored.hosts()
+    if std.sys.Env.var_non_empty("BB_TOKEN").is_some() && !hosts.contains(bb.HOST) { hosts.push(bb.HOST.clone()) }
+    let env_site = std.sys.Env.var_non_empty("BB_JIRA_SITE") ?? ""
+    if std.sys.Env.var_non_empty("BB_JIRA_TOKEN").is_some() && !env_site.is_empty() && !hosts.contains(env_site) { hosts.push(env_site.clone()) }
+    if call.given("hostname") { hosts.retain({ h => h == chosen_host(call)? }) }
     let logins: Vec<Login> = []
-    if (call.text("hostname") ?? bb.HOST).lower() == bb.HOST {
-        if std.sys.Env.var_non_empty("BB_TOKEN").is_some() {
-            let who = bb.account.credential()?
-            logins.push(examine(bb.account.Account { name: who.email.clone(), access_token: who.email.is_empty() }, true, .Some(who)))
+    for host in hosts {
+        let is_first = true
+        if std.sys.Env.var_non_empty(token_variable(host)).is_some() && (host == bb.HOST || host == env_site) {
+            let who = credential_of(host)?
+            logins.push(examine(bb.account.Account { name: who.email.clone(), host: host.clone(), access_token: who.email.is_empty() }, true, .Some(who)))
+            is_first = false
         }
-        for account in bb.account.load_accounts()?.accounts {
-            if logins.is_empty() || !call.on("active") { logins.push(examine(account, logins.is_empty(), .None)) }
+        for account in stored.accounts {
+            if account.host == host && (is_first || !call.on("active")) {
+                logins.push(examine(account, is_first, .None))
+                is_first = false
+            }
         }
     }
     if logins.is_empty() {
         std.sys.Stdio.eprintln(if call.text("hostname") is .Some(host) {
             "You are not logged into any accounts on $host"
         } else {
-            "You are not logged into any Bitbucket accounts. To log in, run: bb auth login"
+            "You are not logged into any accounts. To log in, run: bb auth login"
         })
     }
     let show_token = call.on("show-token")
     if wanted.is_some() {
-        let hosts: Vec<(str, std.json.Value)> = []
-        if !logins.is_empty() { hosts.push((bb.HOST.clone(), bb.json.array([l.json(show_token) for l in logins]))) }
-        return bb.output.print_json(bb.json.object([("hosts", bb.json.object(hosts))]), call)?
+        let members: Vec<(str, std.json.Value)> = []
+        for host in hosts { members.push((host.clone(), bb.json.array([l.json(show_token) for l in logins if l.host == host]))) }
+        return bb.output.print_json(bb.json.object([("hosts", bb.json.object(members))]), call)?
     }
     if logins.is_empty() { fail bb.silent(1) }
-    let blocks: Vec<str> = []
-    for login in logins { blocks.push(login.text(show_token)) }
-    let page = "${bb.platform.styled(bb.HOST, "1", 1)}\n${std.text.join(blocks, "\n")}"
+    let pages: Vec<str> = []
+    for host in hosts {
+        let blocks: Vec<str> = []
+        for login in logins {
+            if login.host == host { blocks.push(login.text(show_token)) }
+        }
+        pages.push("${bb.platform.styled(host, "1", 1)}\n${std.text.join(blocks, "\n")}")
+    }
+    let page = std.text.join(pages, "\n")
     if logins.any({ l => l.state is .Err(_) }) {
         std.sys.Stdio.eprintln(page.trim())
         fail bb.silent(1)

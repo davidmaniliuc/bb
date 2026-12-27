@@ -44,6 +44,15 @@ Still to confirm against a real account:
 - Git over HTTPS uses the username `x-bitbucket-api-token-auth` and the token.
 - Scopes don't imply each other: pull requests need `read:pullrequest:bitbucket` as well as `read:repository:bitbucket`.
 
+## Jira API
+
+Version 2, because it takes plain text and version 3 only takes Atlassian's document format. The spec is at
+<https://dac-static.atlassian.com/cloud/jira/platform/swagger.v3.json>.
+
+- A token without scopes works at the site. One with scopes works only at `https://api.atlassian.com/ex/jira/{cloudId}`. `connect` in `src/jira/site.blood` tries both.
+- Closing an issue means following its workflow, so `Issue.close` picks among the steps the workflow offers.
+- Still to confirm against a real site: both kinds of token, and the direction of `Blocks` links.
+
 ## Command mapping
 
 | gh | Bitbucket |
@@ -58,8 +67,9 @@ Still to confirm against a real account:
 | `org` | Workspaces |
 | `search` | Code search per workspace. Check the rest |
 | `ssh-key`, `gpg-key` | User keys |
-| `issue` | Jira |
-| `label`, `project` | Not decided. Jira may cover them |
+| `issue` | Jira. `bb auth login --hostname NAME.atlassian.net` logs in, `--repo` takes a project key, and `git config bb.jira-project KEY` sets one for a repository |
+| `label` | Jira labels, which are plain words. Only `list` has an equivalent |
+| `project` | No equivalent |
 | `codespace`, `copilot`, `agent-task`, `discussion`, `attestation` | No equivalent |
 
 ## Build order
@@ -67,7 +77,7 @@ Still to confirm against a real account:
 1. **Foundation (done):** command tree, config, `auth`, `api`, repo detection from git remotes, `--json`, `--jq`, tables.
 2. **Core (done):** `pr` and `repo`. The tool is usable from here.
 3. **Pipelines (done):** `run`, `workflow`, `cache`, `secret`, `variable`.
-4. **Jira:** `issue`.
+4. **Jira (done):** `issue`, and `label list`.
 5. **The rest:** `gist`, `ruleset`, `search`, keys, `browse`, `status`, `alias`, `extension`, `config`, `completion`.
 6. **`--template`:** a subset of Go's template language. This is the hardest part left.
 

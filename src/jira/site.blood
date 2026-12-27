@@ -1,0 +1,134 @@
+/// Jira Cloud, where Bitbucket keeps its issues. Plain text goes through version 2 of its API,
+/// because version 3 only takes documents in Atlassian's own format.
+namespace bb.jira
+
+pub struct Site {
+    host: str
+    cloud_id: str
+    who: bb.account.Credential
+}
+
+/// Whether `host` is a Jira Cloud site: `acme.atlassian.net`.
+pub fn is_site(host: str) -> bool {
+    let (name, rest) = bb.text.cut(host, ".")
+    if name.is_empty() || rest != .Some("atlassian.net") { return false }
+    for c in name.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+    }
+    true
+}
+
+/// The token to use for `host`: `BB_JIRA_TOKEN`, else the active account's.
+pub fn credential(host: str) -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
+    if std.sys.Env.var_non_empty("BB_JIRA_TOKEN") is .Some(token) {
+        return bb.account.Credential { token, email: std.sys.Env.var("BB_EMAIL") ?? "", source: "BB_JIRA_TOKEN" }
+    }
+    let .Some(account) = bb.account.load_accounts()?.active(host) else {
+        fail bb.Stop { code: bb.EXIT_AUTH, message: "To get started with issues, log in to your Jira site:  bb auth login --hostname $host" }
+    }
+    bb.account.stored_credential(account)?
+}
+
+/// The Jira site to work with: `BB_JIRA_SITE`, or the only one with an account.
+pub fn site() -> Site needs { bb.System } fails { bb.Stop } {
+    let stored = bb.account.load_accounts()?
+    let hosts = stored.hosts()
+    hosts.retain({ h => h != bb.HOST })
+    let host = (std.sys.Env.var_non_empty("BB_JIRA_SITE") ?? if hosts.len() == 1 { hosts[0].clone() } else { "" }).lower()
+    if host.is_empty() && !hosts.is_empty() { fail bb.stop("you are logged in to several Jira sites (${std.text.join(hosts, ", ")}); choose one with BB_JIRA_SITE") }
+    if host.is_empty() {
+        fail bb.Stop { code: bb.EXIT_AUTH, message: "Bitbucket keeps its issues in Jira. Log in to your site first:  bb auth login --hostname NAME.atlassian.net" }
+    }
+    if !is_site(host) { fail bb.stop("BB_JIRA_SITE is a Jira site's address, such as acme.atlassian.net, not ${bb.text.quoted(host)}") }
+    let who = credential(host)?
+    if who.source == "BB_JIRA_TOKEN" { return connect(host, who)? }
+    let account = stored.active(host)
+    Site { host, cloud_id: if account is .Some(a) { a.cloud_id.clone() } else { "" }, who }
+}
+
+/// Finds which way `who` reaches `host`. A token with scopes works only through Atlassian's
+/// gateway, and one without only at the site itself.
+pub fn connect(host: str, who: bb.account.Credential) -> Site needs { bb.System } fails { bb.Stop } {
+    let direct = Site { host: host.clone(), cloud_id: "", who: who.clone() }
+    if direct.send("GET", "myself", .None)?.status != 401 { return direct }
+    let answer = bb.api.send(bb.api.Request { url: "${direct.origin()?}/_edge/tenant_info" }, who)?
+    let id = bb.json.text_at(answer.json(), "cloudId")
+    if !is_cloud_id(id) { return direct }
+    Site { host: host.clone(), cloud_id: id, who: who.clone() }
+}
+
+/// The ID becomes part of an address, so it has to look like one.
+priv fn is_cloud_id(id: str) -> bool {
+    if id.len() != 36 { return false }
+    for c in id.lower().chars() {
+        if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9' || c == '-') { return false }
+    }
+    true
+}
+
+/// The site's own address, or a folder of the test server.
+priv fn Site.origin(s: Site) -> str needs { std.sys.Env } fails { bb.Stop } {
+    if std.sys.Env.var_non_empty("BB_API_URL").is_none() { return "https://${s.host}" }
+    bb.api.base()?.replace("/2.0", "/jira")
+}
+
+pub fn Site.url(s: Site, path: str) -> str needs { std.sys.Env } fails { bb.Stop } {
+    if s.cloud_id.is_empty() { return "${s.origin()?}/rest/api/2/$path" }
+    let gateway = if std.sys.Env.var_non_empty("BB_API_URL").is_none() { "https://api.atlassian.com" } else { s.origin()? }
+    if !is_cloud_id(s.cloud_id) { fail bb.stop("the accounts file holds a bad ID for ${s.host}; log in again") }
+    "$gateway/ex/jira/${s.cloud_id}/rest/api/2/$path"
+}
+
+pub fn Site.send(s: Site, method: str, path: str, body: Option<std.json.Value>) -> bb.api.Response needs { bb.System } fails { bb.Stop } {
+    bb.api.send(bb.api.json_request(method, s.url(path)?, body), s.who)?
+}
+
+pub fn Site.call(s: Site, method: str, path: str, body: Option<std.json.Value>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let answer = s.send(method, path, body)?
+    if answer.status >= 300 {
+        let message = "${error_text(answer)}\n${s.url(path)?}"
+        if answer.status == 401 { fail bb.Stop { code: bb.EXIT_AUTH, message: "$message\nTry authenticating with:  bb auth login --hostname ${s.host}" } }
+        fail bb.stop(message)
+    }
+    answer.json()
+}
+
+/// What Jira said went wrong: general messages, then one per field.
+priv fn error_text(answer: bb.api.Response) -> str {
+    let body = answer.json()
+    let said = [bb.json.text_of(m) for m in bb.json.list_at(body, "errorMessages")]
+    if bb.json.value_at(body, "errors") is .Object { keys, values } {
+        for i in 0..keys.len() { said.push("${keys[i]}: ${bb.json.text_of(values[i])}") }
+    }
+    if said.is_empty() { "HTTP ${answer.status}" } else { "${std.text.join(said, "\n")} (HTTP ${answer.status})" }
+}
+
+pub fn Site.me(s: Site) -> std.json.Value needs { bb.System } fails { bb.Stop } { s.call("GET", "myself", .None)? }
+
+/// The account ID of `who`: `@me`, or the name or email of someone Jira knows.
+pub fn Site.find_person(s: Site, who: str) -> str needs { bb.System } fails { bb.Stop } {
+    if who == "@me" { return bb.json.text_at(s.me()?, "accountId") }
+    let answer = s.call("GET", bb.api.with_query("user/search", [("query", who.clone()), ("maxResults", "50")]), .None)?
+    let found: Vec<str> = []
+    let same: Vec<str> = []
+    let people = bb.json.list_at(bb.json.object([("people", answer)]), "people")
+    for person in people {
+        let id = bb.json.text_at(person, "accountId")
+        if id == who { return id }
+        found.push(id.clone())
+        for key in ["displayName", "emailAddress"] {
+            if bb.json.text_at(person, key).lower() == who.lower() { same.push(id.clone()) }
+        }
+    }
+    if same.len() == 1 { return same[0].clone() }
+    if found.len() == 1 { return found[0].clone() }
+    if found.is_empty() { fail bb.stop("${s.host} has no user called ${bb.text.quoted(who)}") }
+    fail bb.stop("${bb.text.quoted(who)} could be any of ${found.len()} people on ${s.host}; use their full name, email or account ID")
+}
+
+/// Jira writes `+0000` where everything else writes `+00:00`.
+pub fn read_time(text: str) -> str {
+    let n = text.len()
+    if n < 5 || !(text.byte(n - 5) is '+' | '-') { return text.clone() }
+    "${text[..n - 2]}:${text[n - 2..]}"
+}

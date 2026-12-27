@@ -1,14 +1,20 @@
 namespace bb.commands.auth
 
-priv fn check_host(call: bb.cli.Call) fails { bb.Stop } {
-    let host = call.text("hostname") ?? bb.HOST
-    if host.lower() != bb.HOST { fail bb.stop("bb works with ${bb.HOST} only, not $host") }
+/// The host in `--hostname`: Bitbucket, or a Jira site.
+priv fn chosen_host(call: bb.cli.Call) -> str fails { bb.Stop } {
+    let host = (call.text("hostname") ?? bb.HOST).lower()
+    if host != bb.HOST && !bb.jira.is_site(host) { fail bb.stop("bb works with ${bb.HOST} and with Jira sites, such as acme.atlassian.net, not $host") }
+    host
 }
 
-/// BB_TOKEN wins over stored accounts, so changing those while it is set would do nothing.
-priv fn check_no_env_token(purpose: str) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
-    if std.sys.Env.var_non_empty("BB_TOKEN") is .None { return }
-    std.sys.Stdio.eprintln("The value of the BB_TOKEN environment variable is being used for authentication.\nTo $purpose, first clear the value from the environment.")
+/// The variable that holds a token for `host`.
+priv fn token_variable(host: str) -> str { if host == bb.HOST { "BB_TOKEN" } else { "BB_JIRA_TOKEN" } }
+
+/// The variable wins over stored accounts, so changing those while it is set would do nothing.
+priv fn check_no_env_token(host: str, purpose: str) needs { std.sys.Env, std.sys.Stdio } fails { bb.Stop } {
+    let name = token_variable(host)
+    if std.sys.Env.var_non_empty(name) is .None { return }
+    std.sys.Stdio.eprintln("The value of the $name environment variable is being used for authentication.\nTo $purpose, first clear the value from the environment.")
     fail bb.silent(1)
 }
 
@@ -19,55 +25,69 @@ priv fn masked(token: str) -> str {
 }
 
 pub fn token(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
-    check_host(call)?
+    let host = chosen_host(call)?
     let who = if call.text("user") is .Some(name) {
         let stored = bb.account.load_accounts()?
-        let at = stored.position(name) ?? fail bb.stop("no token found for ${bb.HOST} account $name")
-        bb.account.stored_credential(stored.accounts[at])?
+        stored.accounts.retain({ a => a.host == host && a.name == name })
+        if stored.accounts.is_empty() { fail bb.stop("no token found for $host account $name") }
+        bb.account.stored_credential(stored.accounts[0])?
     } else {
-        bb.account.credential() catch { bb.Stop { .. } => fail bb.stop("no token found for ${bb.HOST}") }
+        credential_of(host) catch { bb.Stop { .. } => fail bb.stop("no token found for $host") }
     }
     bb.platform.print("${who.token}\n")?
 }
 
-/// The one account `--user` names, or the only one there is.
-priv fn choose_account(stored: bb.account.Accounts, call: bb.cli.Call, purpose: str) -> u64 fails { bb.Stop } {
-    check_host(call)?
-    if stored.accounts.is_empty() { fail bb.stop("not logged in to any hosts") }
+priv fn credential_of(host: str) -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
+    if host == bb.HOST { bb.account.credential()? } else { bb.jira.credential(host)? }
+}
+
+/// The one account that `--hostname` and `--user` leave.
+priv fn choose_account(accounts: Vec<bb.account.Account>, call: bb.cli.Call, purpose: str) -> bb.account.Account fails { bb.Stop } {
+    let host = chosen_host(call)?
+    if accounts.is_empty() { fail bb.stop("not logged in to any hosts") }
+    let left = accounts.clone()
+    if call.given("hostname") { left.retain({ a => a.host == host }) }
     if call.text("user") is .Some(name) {
-        return stored.position(name) ?? fail bb.stop("not logged in to ${bb.HOST} account $name")
+        left.retain({ a => a.name == name })
+        if left.is_empty() { fail bb.stop("not logged in to $host account $name") }
     }
-    if stored.accounts.len() > 1 { fail bb.stop("unable to determine which account to $purpose, please specify `--user`") }
-    0
+    if left.is_empty() { fail bb.stop("not logged in to $host") }
+    if left.len() > 1 {
+        let is_one_host = !left.any({ a => a.host != left[0].host })
+        fail bb.stop("unable to determine which account to $purpose, please specify ${if is_one_host { "`--user`" } else { "`--hostname` and `--user`" }}")
+    }
+    left[0].clone()
 }
 
 pub fn logout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let stored = bb.account.load_accounts()?
-    let at = choose_account(stored, call, "log out of")?
-    check_no_env_token("erase credentials stored by bb")?
-    let gone = stored.accounts[at].clone()
-    if gone.token.is_empty() { bb.secrets.delete(gone.name)? }
-    stored.forget(gone.name)
+    let gone = choose_account(stored.accounts, call, "log out of")?
+    check_no_env_token(gone.host, "erase credentials stored by bb")?
+    if gone.token.is_empty() { bb.secrets.delete(gone.secret_name())? }
+    let was_active = stored.active(gone.host) == .Some(gone.clone())
+    stored.forget(gone)
     bb.account.save_accounts(stored)?
-    bb.platform.done("Logged out of ${bb.HOST} account ${bb.platform.styled(gone.name, "1", 2)}")
+    bb.platform.done("Logged out of ${gone.host} account ${bb.platform.styled(gone.name, "1", 2)}")
     bb.platform.warn("The API token was not revoked. Revoke it at ${bb.cli.TOKEN_PAGE}")
-    if at == 0 && !stored.accounts.is_empty() {
-        bb.platform.done("Switched active account for ${bb.HOST} to ${bb.platform.styled(stored.accounts[0].name, "1", 2)}")
+    if was_active && stored.active(gone.host) is .Some(next) {
+        bb.platform.done("Switched active account for ${gone.host} to ${bb.platform.styled(next.name, "1", 2)}")
     }
 }
 
 pub fn switch_account(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let stored = bb.account.load_accounts()?
-    // With two accounts there is only one to switch to, as in gh.
-    let at = if stored.accounts.len() == 2 && !call.given("user") {
-        check_host(call)?
-        1
-    } else {
-        choose_account(stored, call, "switch to")?
+    let choices = stored.accounts.clone()
+    if !call.given("user") {
+        // An account that is already active isn't one to switch to, unless there is no other.
+        let waiting: Vec<bb.account.Account> = []
+        for account in stored.accounts {
+            if stored.active(account.host) != .Some(account.clone()) { waiting.push(account.clone()) }
+        }
+        if !waiting.is_empty() { choices = waiting }
     }
-    check_no_env_token("have bb manage credentials instead")?
-    let chosen = stored.accounts[at].clone()
+    let chosen = choose_account(choices, call, "switch to")?
+    check_no_env_token(chosen.host, "have bb manage credentials instead")?
     stored.activate(chosen)
     bb.account.save_accounts(stored)?
-    bb.platform.done("Switched active account for ${bb.HOST} to ${bb.platform.styled(chosen.name, "1", 2)}")
+    bb.platform.done("Switched active account for ${chosen.host} to ${bb.platform.styled(chosen.name, "1", 2)}")
 }

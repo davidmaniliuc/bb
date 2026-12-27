@@ -9,6 +9,14 @@ pub fn help_topic(name: str) -> Option<str> {
             BB_EMAIL: the Atlassian account email that owns BB_TOKEN. Leave it unset when BB_TOKEN
             is a repository, project or workspace access token.
 
+            BB_JIRA_TOKEN: the same for Jira, which `bb issue` works with. It belongs to BB_EMAIL.
+
+            BB_JIRA_SITE: the Jira site to use, as NAME.atlassian.net. It is needed with BB_JIRA_TOKEN,
+            or when you are logged in to several.
+
+            BB_JIRA_PROJECT: the key of the Jira project to use, instead of the one in this
+            repository's git configuration (`git config bb.jira-project KEY`).
+
             BB_REPO: the repository to use, as WORKSPACE/REPO, instead of the one in this directory.
 
             BB_WORKSPACE: the workspace to use for repositories named without one.
@@ -64,6 +72,10 @@ priv fn description(path: str) -> Option<str> {
             The token is kept in the login keychain on macOS and in Credential Manager on Windows.
             On Linux, or with `--insecure-storage`, it goes in a file in bb's configuration folder.
 
+            For issues, log in to your Jira site as well, with `--hostname NAME.atlassian.net`. That
+            takes a token made for Jira, with the scopes `read:jira-work`, `write:jira-work` and
+            `read:jira-user`.
+
             For scripts, pass the token on standard input with `--with-token` and `--email`. Leave
             `--email` out for a repository, project or workspace access token.
             """),
@@ -80,7 +92,7 @@ priv fn examples(path: str) -> Vec<str> {
             "bb api -X GET repositories/{workspace}/{repo}/pullrequests -f state=MERGED",
             "bb api repositories/{workspace}/{repo}/pullrequests/1/comments -f 'content[raw]=Looks good'",
         ],
-        "auth login" => ["bb auth login", "bb auth login --with-token --email you@example.com < token.txt"],
+        "auth login" => ["bb auth login", "bb auth login --with-token --email you@example.com < token.txt", "bb auth login --hostname acme.atlassian.net"],
         _ => [],
     }
 }

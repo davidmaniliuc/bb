@@ -41,14 +41,18 @@ pub fn call(method: str, path: str, body: Option<std.json.Value>) -> std.json.Va
 
 /// Like `call`, for callers that need to see the status, whatever it is.
 pub fn send_json(method: str, path: str, body: Option<std.json.Value>) -> Response needs { bb.System } fails { bb.Stop } {
-    let request = Request { method: method.clone(), url: url(path)?, headers: ["Accept: application/json"] }
+    send(json_request(method, url(path)?, body), bb.account.credential()?)?
+}
+
+pub fn json_request(method: str, url: str, body: Option<std.json.Value>) -> Request {
+    let request = Request { method: method.clone(), url: url.clone(), headers: ["Accept: application/json"] }
     if body is .Some(value) {
         let bytes = std.bytes.Bytes.new()
         bytes.push_str(std.json.encode<std.json.Value>(value))
         request.body = .Text(bytes)
         request.headers.push("Content-Type: application/json")
     }
-    send(request, bb.account.credential()?)?
+    request
 }
 
 pub fn check_status(response: Response, url: str) fails { bb.Stop } {

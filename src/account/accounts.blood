@@ -1,11 +1,15 @@
 namespace bb.account
 
-/// One logged-in account, named by its Atlassian email. A repository, project or workspace
-/// access token has no owner, so `access_token` is set and the name is only a label.
+/// One logged-in account, named by its Atlassian email, on Bitbucket or on a Jira site. A
+/// repository, project or workspace access token has no owner, so `access_token` is set and the
+/// name is only a label.
 /// `token` is filled only when it isn't in the keychain.
 @derive(std.Json, std.Eq)
 pub struct Account {
     name: str
+    host: str = "bitbucket.org"
+    /// The Jira site's ID, set when its token only works through Atlassian's gateway.
+    cloud_id: str = ""
     access_token: bool = false
     git_protocol: str = "https"
     token: str = ""
@@ -16,31 +20,45 @@ pub fn Account.git_user(a: Account) -> str {
     if a.access_token { "x-token-auth" } else { "x-bitbucket-api-token-auth" }
 }
 
-/// The accounts file, `hosts.json`. The first account is the active one.
+/// The name its token has in the system's store.
+pub fn Account.secret_name(a: Account) -> str {
+    if a.host == bb.HOST { a.name.clone() } else { "${a.host}:${a.name}" }
+}
+
+/// The accounts file, `hosts.json`. The first account of each host is the active one.
 @derive(std.Json)
 pub struct Accounts {
     accounts: Vec<Account> = []
 }
 
-pub fn Accounts.position(a: Accounts, name: str) -> Option<u64> {
-    for i in 0..a.accounts.len() {
-        if a.accounts[i].name == name { return .Some(i) }
+pub fn Accounts.active(a: Accounts, host: str) -> Option<Account> {
+    for account in a.accounts {
+        if account.host == host { return .Some(account.clone()) }
     }
     .None
 }
 
+/// The hosts with an account, each once.
+pub fn Accounts.hosts(a: Accounts) -> Vec<str> {
+    let out: Vec<str> = []
+    for account in a.accounts {
+        if !out.contains(account.host) { out.push(account.host.clone()) }
+    }
+    out
+}
+
 /// Puts `account` first, replacing an earlier login of the same account.
 pub fn Accounts.activate(mut a: Accounts, account: Account) {
-    a.forget(account.name)
+    a.forget(account)
     let rest = std.mem.take(mut a.accounts)
     a.accounts.push(account.clone())
     for other in move rest { a.accounts.push(other) }
 }
 
-pub fn Accounts.forget(mut a: Accounts, name: str) {
+pub fn Accounts.forget(mut a: Accounts, gone: Account) {
     let kept: Vec<Account> = []
     for account in a.accounts {
-        if account.name != name { kept.push(account.clone()) }
+        if account.name != gone.name || account.host != gone.host { kept.push(account.clone()) }
     }
     a.accounts = kept
 }
@@ -84,6 +102,5 @@ pub fn save_accounts(accounts: Accounts) needs { std.sys.Env, std.sys.Fs } fails
 
 /// How the active account wants git to connect.
 pub fn git_protocol() -> str needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
-    let stored = load_accounts()?
-    if stored.accounts.is_empty() { "https" } else { stored.accounts[0].git_protocol.clone() }
+    if load_accounts()?.active(bb.HOST) is .Some(account) { account.git_protocol.clone() } else { "https" }
 }

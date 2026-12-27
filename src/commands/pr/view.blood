@@ -7,10 +7,7 @@ pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     if wanted is .Some(fields) { return bb.output.print_json(pull.export(fields)?, call)? }
     if std.sys.Stdio.is_tty(1) { return show_for_people(mut pull, call.on("comments"))? }
     if call.on("comments") {
-        for comment in pull.comments()? {
-            let author = bb.pulls.login_of(bb.json.value_at(comment, "user"))
-            bb.platform.print("author:\t$author\nassociation:\tnone\nedited:\t${bb.pulls.is_edited(comment)}\nstatus:\tnone\n--\n${bb.json.text_at(comment, "content.raw")}\n--\n")?
-        }
+        for comment in pull.comments()? { bb.platform.print(remark(comment).raw())? }
         return
     }
     let changes = pull.diffstat()?
@@ -68,28 +65,21 @@ priv fn show_for_people(mut pull: bb.pulls.PullRequest, with_comments: bool) nee
     let asked = reviewers(mut pull)?
     if !asked.is_empty() { out.push("${bb.platform.styled("Reviewers:", "1", 1)} $asked\n") }
     let body = pull.body().trim()
-    out.push(if body.is_empty() { "\n  ${bb.platform.styled("No description provided", "90", 1)}\n\n\n" } else { "\n${indented(body)}\n\n" })
+    out.push(if body.is_empty() { "\n  ${bb.platform.styled("No description provided", "90", 1)}\n\n\n" } else { "\n${bb.commands.talk.indented(body)}\n\n" })
     let comments = pull.comments()?
-    let shown = if with_comments || comments.is_empty() { comments.clone() } else { comments.slice(comments.len() - 1, comments.len()) }
-    let hidden = comments.len() - shown.len()
-    if hidden > 0 { out.push("${bb.platform.styled("———————— Not showing ${bb.text.plural(hidden, "comment")} ————————", "90", 1)}\n\n\n") }
-    for i in 0..shown.len() {
-        let comment = shown[i].clone()
-        out.push(bb.platform.styled(bb.pulls.login_of(bb.json.value_at(comment, "user")), "1", 1))
-        out.push(" • ${bb.text.ago(bb.json.text_at(comment, "created_on"), now)}")
-        if bb.pulls.is_edited(comment) { out.push(" • Edited") }
-        if i + 1 == shown.len() { out.push(" • ${bb.platform.styled("Newest comment", "1;36", 1)}") }
-        let file = bb.json.text_at(comment, "inline.path")
-        if !file.is_empty() { out.push("\n  ${bb.platform.styled("on $file", "90", 1)}") }
-        out.push("\n\n${indented(bb.json.text_at(comment, "content.raw").trim())}\n\n")
-    }
-    if hidden > 0 { out.push("${bb.platform.styled("Use --comments to view the full conversation", "90", 1)}\n") }
+    out.push(bb.commands.talk.conversation([remark(c) for c in comments], with_comments))
     out.push("${bb.platform.styled("View this pull request on Bitbucket: ${pull.web_url()}", "90", 1)}\n")
     bb.platform.print(out)?
 }
 
-priv fn indented(text: str) -> str {
-    std.text.join([if line.is_empty() { "" } else { "  $line" } for line in text.lines()], "\n")
+priv fn remark(comment: std.json.Value) -> bb.commands.talk.Remark {
+    bb.commands.talk.Remark {
+        author: bb.pulls.login_of(bb.json.value_at(comment, "user")),
+        created_on: bb.json.text_at(comment, "created_on"),
+        is_edited: bb.pulls.is_edited(comment),
+        file: bb.json.text_at(comment, "inline.path"),
+        text: bb.json.text_at(comment, "content.raw"),
+    }
 }
 
 /// `✓ Checks passing`, `× 1/3 checks failing` or `- Checks pending`; empty without checks.

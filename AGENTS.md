@@ -18,6 +18,7 @@ A module uses only those below it in this list.
 | `src/main.blood`, `src/commands/dispatch.blood` | Entry point, and the match from a command to its handler |
 | `src/commands/<group>/` | One folder per command group, split into files by command |
 | `src/output/` | Tables, `--json`, `--jq` |
+| `src/jira/` | Jira sites, projects and issues, in gh's words |
 | `src/pipelines/` | Runs, jobs, definitions and variables of Bitbucket Pipelines, in gh's words |
 | `src/pulls/` | Pull requests: reading, finding, and gh's names for their fields |
 | `src/repo/` | Which repository a command works on |
@@ -30,12 +31,12 @@ A module uses only those below it in this list.
 - `src/cli/command_table.blood` is generated from gh's help by `tools/gen_commands.py`. Never edit it.
 - `src/cli/support.blood` says what each command can do. A command is finished once it has a row in `ready_flags` and an arm in `dispatch`.
   A flag outside that row is refused with a reason, never ignored.
-- `tests/e2e.py` runs the built `bb` against a stand-in for Bitbucket that refuses any path missing from the API's spec.
+- `tests/e2e.py` runs the built `bb` against a stand-in for Bitbucket and Jira that refuses any path missing from their API specs.
 
 ## Rules
 
 - The reference is `gh` 2.108.0. Compare with `gh <command> --help`, `gh help reference` and the source at tag `v2.108.0` of `cli/cli`.
-- Cloud only (`https://api.bitbucket.org/2.0`). Data Center is out of scope.
+- Cloud only (`https://api.bitbucket.org/2.0`, and Jira Cloud for issues). Data Center is out of scope.
 - macOS, Linux and Windows are equal targets. Nothing may need a POSIX shell, and CI must pass on Windows.
 - Send HTTPS requests through the system `curl`. Blood's TLS is unaudited, so don't use it for credentials.
 - Never put a token in process arguments, logs or error messages. Pass it to `curl` over stdin.

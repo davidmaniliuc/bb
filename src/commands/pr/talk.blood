@@ -3,16 +3,7 @@ namespace bb.commands.pr
 pub fn comment(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let is_editing = call.on("edit-last")
     let is_deleting = call.on("delete-last")
-    let ways: u64 = 0
-    for flag in ["body", "body-file", "editor", "web"] {
-        if call.given(flag) { ways += 1 }
-    }
-    if call.on("create-if-none") && !is_editing { fail bb.misuse("`--create-if-none` can only be used with `--edit-last`") }
-    if call.on("yes") && !is_deleting { fail bb.misuse("`--yes` should only be used with `--delete-last`") }
-    if is_deleting && ways > 0 { fail bb.misuse("should not provide comment body when using `--delete-last`") }
-    if is_deleting && !call.on("yes") && !bb.platform.can_prompt() { fail bb.misuse("should provide `--yes` to confirm deletion in non-interactive mode") }
-    if ways > 1 { fail bb.misuse("specify only one of `--body`, `--body-file`, `--editor`, or `--web`") }
-    if ways == 0 && !is_deleting && !bb.platform.can_prompt() { fail bb.misuse("flags required when not running interactively") }
+    bb.commands.talk.check_comment_flags(call)?
     let pull = bb.pulls.find(call)?
     if call.on("web") { return bb.platform.open_browser(pull.web_url())? }
     let last: Option<std.json.Value> = if is_editing || is_deleting { my_last_comment(pull)? } else { .None }
@@ -20,10 +11,7 @@ pub fn comment(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let old = last.clone() ?? std.json.Value.Null
     let path = "${pull.api_path()}/comments/${bb.json.text_at(old, "id")}"
     if is_deleting {
-        if !call.on("yes") {
-            bb.platform.print("${bb.platform.styled("!", "33", 1)} Deleted comments cannot be recovered.\n")?
-            if !bb.platform.confirm("Delete the comment?", false)? { fail bb.stop("deletion not confirmed") }
-        }
+        bb.commands.talk.confirm_deletion(call)?
         let _ = bb.api.call("DELETE", path, .None)?
         if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Comment deleted") }
         return

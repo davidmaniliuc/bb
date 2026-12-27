@@ -1,9 +1,10 @@
 namespace bb.commands.auth
 
 pub fn setup_git(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
-    check_host(call)?
+    let host = chosen_host(call)?
+    if host != bb.HOST { fail bb.stop("$host has no git repositories; bb sets git up for ${bb.HOST}") }
     if call.on("force") && !call.given("hostname") { fail bb.misuse("`--force` must be used in conjunction with `--hostname`") }
-    if bb.account.load_accounts()?.accounts.is_empty() && !call.on("force") {
+    if bb.account.load_accounts()?.active(bb.HOST).is_none() && !call.on("force") {
         fail bb.stop("You are not logged into any Bitbucket accounts. Run bb auth login to authenticate.")
     }
     configure_git()?

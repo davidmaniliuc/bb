@@ -1,0 +1,106 @@
+namespace bb.jira
+
+/// A Jira project, the place gh's `issue` commands take a repository for.
+pub struct Project {
+    site: Site
+    key: str
+}
+
+/// The project to work in: `--repo`, `BB_JIRA_PROJECT`, or what this repository's git
+/// configuration says.
+pub fn project(call: bb.cli.Call) -> Project needs { bb.System } fails { bb.Stop } {
+    let site = site()?
+    let key = call.text("repo") ?? std.sys.Env.var_non_empty("BB_JIRA_PROJECT") ?? configured()
+    if key.contains("/") { fail bb.stop("issues live in Jira, so `--repo` takes a project's key, such as SHOP, not $key") }
+    if key.is_empty() {
+        if !bb.platform.can_prompt() {
+            fail bb.stop("bb doesn't know which Jira project this repository uses.\nPass its key with `--repo KEY`, set BB_JIRA_PROJECT, or run `git config bb.jira-project KEY` once.")
+        }
+        key = choose(site)?
+    }
+    Project { site, key: key.upper() }
+}
+
+priv fn configured() -> str needs { std.sys.Process } {
+    bb.platform.git(["config", "bb.jira-project"]) catch { _ => "" }
+}
+
+/// Lets a person pick a project, and remembers it for this repository.
+priv fn choose(site: Site) -> str needs { bb.System } fails { bb.Stop } {
+    let found = bb.json.list_at(site.call("GET", "project/search?orderBy=-lastIssueUpdatedTime&maxResults=20", .None)?, "values")
+    if found.is_empty() { fail bb.stop("${site.host} has no project you can see") }
+    let picked = bb.platform.choose("Which Jira project has this repository's issues?", ["${bb.json.text_at(p, "key")}  ${bb.json.text_at(p, "name")}" for p in found])?
+    let key = bb.json.text_at(found[picked], "key")
+    if bb.platform.git_succeeds(["rev-parse", "--git-dir"])? {
+        let _ = bb.platform.git(["config", "bb.jira-project", key.clone()])?
+        bb.platform.done("Saved $key as this repository's project; change it with `git config bb.jira-project KEY`")
+    }
+    key
+}
+
+/// The key of the issue that `text` names: `12`, `#12`, `SHOP-12`, or its address.
+pub fn Project.issue_key(p: Project, text: str) -> str fails { bb.Stop } {
+    let word = text.clone()
+    let (_, after) = bb.text.cut(text, "/browse/")
+    if after is .Some(rest) {
+        if !text.starts_with("https://${p.site.host}/") { fail bb.stop("$text isn't on ${p.site.host}") }
+        word = bb.text.cut(bb.text.cut(rest, "?").0, "/").0
+    }
+    if word.starts_with("#") { word = word[1..].clone() }
+    let (first, number) = bb.text.cut(word, "-")
+    let digits = number.clone() ?? first.clone()
+    let _ = std.num.parse_u64(digits) catch { _ => fail bb.stop("invalid issue format: ${bb.text.quoted(text)}") }
+    if number is .None { return "${p.key}-$digits" }
+    for c in first.upper().chars() {
+        if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') { fail bb.stop("invalid issue format: ${bb.text.quoted(text)}") }
+    }
+    "${first.upper()}-$digits"
+}
+
+/// The issues that match `jql`, newest first unless it says otherwise.
+pub fn Site.search(s: Site, jql: str, limit: u64) -> Vec<Issue> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<Issue> = []
+    let next = ""
+    while out.len() < limit {
+        let request: Vec<(str, std.json.Value)> = [
+            ("jql", bb.json.string(jql)),
+            ("fields", bb.json.array([bb.json.string(name) for name in bb.text.comma_list(FIELDS)])),
+            ("maxResults", bb.json.number(std.num.min(limit - out.len(), 100))),
+        ]
+        if !next.is_empty() { request.push(("nextPageToken", bb.json.string(next))) }
+        let page = s.call("POST", "search/jql", .Some(bb.json.object(request)))?
+        for data in bb.json.list_at(page, "issues") {
+            if out.len() < limit { out.push(Issue { site: s.clone(), data: data.clone() }) }
+        }
+        next = bb.json.text_at(page, "nextPageToken")
+        if next.is_empty() { break }
+    }
+    out
+}
+
+pub fn Site.count(s: Site, jql: str) -> u64 needs { bb.System } fails { bb.Stop } {
+    let answer = s.call("POST", "search/approximate-count", .Some(bb.json.object([("jql", bb.json.string(jql))])))?
+    std.num.parse_u64(bb.json.text_at(answer, "count")) ?? 0
+}
+
+pub fn Site.load(s: Site, key: str) -> Issue needs { bb.System } fails { bb.Stop } {
+    Issue { site: s.clone(), data: s.call("GET", "issue/${bb.api.escaped(key)}?fields=$FIELDS", .None)? }
+}
+
+/// The type a new issue gets: the one called `wanted`, or a plain one. A child of an ordinary
+/// issue has to be a sub-task.
+pub fn Project.issue_type(p: Project, wanted: Option<str>, parent: Option<Issue>) -> str needs { bb.System } fails { bb.Stop } {
+    let all = bb.json.list_at(p.site.call("GET", "issue/createmeta/${bb.api.escaped(p.key)}/issuetypes?maxResults=200", .None)?, "issueTypes")
+    let names = [bb.json.text_at(t, "name") for t in all]
+    if wanted is .Some(name) {
+        for known in names {
+            if known.lower() == name.lower() { return known.clone() }
+        }
+        fail bb.stop("type ${bb.text.quoted(name)} not found; available types: ${std.text.join(names, ", ")}")
+    }
+    let is_child = if parent is .Some(issue) { bb.json.text_at(issue.data, "fields.issuetype.hierarchyLevel") == "0" } else { false }
+    let fitting = [bb.json.text_at(t, "name") for t in all if (bb.json.text_at(t, "subtask") == "true") == is_child && bb.json.text_at(t, "hierarchyLevel") is "0" | "-1"]
+    if fitting.contains("Task") { return "Task" }
+    if fitting.is_empty() { fail bb.stop("${p.key} has no type for this issue; choose one with `--type`: ${std.text.join(names, ", ")}") }
+    fitting[0].clone()
+}

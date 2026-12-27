@@ -6,8 +6,9 @@ priv struct Identity {
     scopes: str
 }
 
-/// Asks the API who `who` is. A token without the scope to read its user is still a good one.
-priv fn identify(who: bb.account.Credential) -> Identity needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
+/// Asks `host` who `who` is. A token without the scope to read its user is still a good one.
+priv fn identify(host: str, who: bb.account.Credential) -> Identity needs { bb.System } fails { bb.Stop } {
+    if host != bb.HOST { return Identity { user: bb.json.text_at(bb.jira.connect(host, who)?.me()?, "displayName"), scopes: "" } }
     let response = bb.api.send(bb.api.Request { url: bb.api.url("user")? }, who)?
     let scopes = response.header("x-oauth-scopes") ?? ""
     if response.status == 403 { return Identity { user: "", scopes } }
@@ -16,22 +17,23 @@ priv fn identify(who: bb.account.Credential) -> Identity needs { std.sys.Env, st
 }
 
 pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
-    check_host(call)?
+    let host = chosen_host(call)?
+    let is_jira = host != bb.HOST
     let protocol = call.text("git-protocol") ?? "https"
     if !(protocol is "https" | "ssh") {
         fail bb.misuse("invalid argument ${bb.text.quoted(protocol)} for \"-p, --git-protocol\" flag: valid values are {ssh|https}")
     }
     let prompting = !call.on("with-token")
     if prompting && !bb.platform.can_prompt() { fail bb.misuse("--with-token required when not running interactively") }
-    check_no_env_token("have bb store credentials instead")?
+    check_no_env_token(host, "have bb store credentials instead")?
     let email = call.text("email") ?? ""
     let token = ""
     if prompting {
-        std.sys.Stdio.eprintln("Create an API token at ${bb.cli.TOKEN_PAGE}\nIt needs the scopes listed by `bb auth login --help`.")
+        std.sys.Stdio.eprintln("Create an API token at ${bb.cli.TOKEN_PAGE}\n${if is_jira { "Choose Jira, with the scopes read:jira-work, write:jira-work and read:jira-user." } else { "It needs the scopes listed by `bb auth login --help`." }}")
         if email.is_empty() { email = bb.platform.ask("Atlassian account email:", "")? }
         if email.is_empty() { fail bb.stop("an API token needs its account's email") }
         token = bb.platform.ask_secret("Paste your API token:")?
-        if !call.given("git-protocol") {
+        if !is_jira && !call.given("git-protocol") {
             protocol = bb.platform.ask("Preferred protocol for Git operations, https or ssh?", "https")?
             if !(protocol is "https" | "ssh") { fail bb.stop("the protocol is https or ssh, not ${bb.text.quoted(protocol)}") }
         }
@@ -40,8 +42,10 @@ pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     }
     if token.is_empty() { fail bb.stop("no token was given") }
     let who = bb.account.Credential { token: token.clone(), email: email.clone(), source: "" }
-    let identity = identify(who) catch { bb.Stop { message, code, .. } => fail bb.Stop { code, message: "error validating token: $message" } }
-    let account = bb.account.Account { name: email.clone(), git_protocol: protocol.clone() }
+    if is_jira && email.is_empty() { fail bb.misuse("--email required for a Jira site") }
+    let account = bb.account.Account { name: email.clone(), host: host.clone(), git_protocol: protocol.clone() }
+    let identity = identify(host, who) catch { bb.Stop { message, code, .. } => fail bb.Stop { code, message: "error validating token: $message" } }
+    if is_jira { account.cloud_id = bb.jira.connect(host, who)?.cloud_id.clone() }
     if email.is_empty() {
         account.access_token = true
         account.name = if identity.user.is_empty() { account.git_user() } else { identity.user }
@@ -49,13 +53,13 @@ pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.on("insecure-storage") || bb.secrets.store_name().is_none() {
         account.token = token
     } else {
-        bb.secrets.store(account.name, token)?
+        bb.secrets.store(account.secret_name(), token)?
     }
     let stored = bb.account.load_accounts()?
     stored.activate(account)
     bb.account.save_accounts(stored)?
     if !prompting { return }
-    if protocol == "https" && bb.platform.ask("Authenticate Git with your Bitbucket credentials? Y/n", "Y")?.lower().starts_with("y") {
+    if !is_jira && protocol == "https" && bb.platform.ask("Authenticate Git with your Bitbucket credentials? Y/n", "Y")?.lower().starts_with("y") {
         configure_git()?
         bb.platform.done("Configured git to use bb's credentials")
     }

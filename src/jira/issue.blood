@@ -1,0 +1,157 @@
+namespace bb.jira
+
+/// What bb asks Jira for about every issue. Comments are read apart.
+const FIELDS: str = "summary,description,status,resolution,resolutiondate,reporter,assignee,labels,created,updated,issuetype,fixVersions,parent,issuelinks"
+
+pub struct Issue {
+    site: Site
+    data: std.json.Value
+}
+
+pub fn Issue.key(i: Issue) -> str { bb.json.text_at(i.data, "key") }
+
+pub fn Issue.path(i: Issue) -> str { "issue/${bb.api.escaped(i.key())}" }
+
+pub fn Issue.title(i: Issue) -> str { bb.json.text_at(i.data, "fields.summary") }
+
+pub fn Issue.body(i: Issue) -> str { bb.json.text_at(i.data, "fields.description") }
+
+pub fn Issue.web_url(i: Issue) -> str { "https://${i.site.host}/browse/${i.key()}" }
+
+pub fn Issue.is_closed(i: Issue) -> bool { bb.json.text_at(i.data, "fields.status.statusCategory.key") == "done" }
+
+pub fn Issue.state(i: Issue) -> str { if i.is_closed() { "CLOSED" } else { "OPEN" } }
+
+pub fn Issue.kind(i: Issue) -> str { bb.json.text_at(i.data, "fields.issuetype.name") }
+
+pub fn Issue.author(i: Issue) -> str { bb.json.text_at(i.data, "fields.reporter.displayName") }
+
+pub fn Issue.assignee(i: Issue) -> str { bb.json.text_at(i.data, "fields.assignee.displayName") }
+
+pub fn Issue.labels(i: Issue) -> Vec<str> { [bb.json.text_of(l) for l in bb.json.list_at(i.data, "fields.labels")] }
+
+/// Its fix versions, Jira's nearest thing to milestones.
+pub fn Issue.versions(i: Issue) -> Vec<str> { [bb.json.text_at(v, "name") for v in bb.json.list_at(i.data, "fields.fixVersions")] }
+
+pub fn Issue.created_at(i: Issue) -> str { read_time(bb.json.text_at(i.data, "fields.created")) }
+
+pub fn Issue.updated_at(i: Issue) -> str { read_time(bb.json.text_at(i.data, "fields.updated")) }
+
+/// `SHOP-12 (Fix the cart)`
+pub fn Issue.label(i: Issue) -> str { "${i.key()} (${i.title()})" }
+
+/// Why it is closed, in GitHub's words.
+pub fn Issue.reason(i: Issue) -> str {
+    if !i.is_closed() { return "" }
+    let said = "${bb.json.text_at(i.data, "fields.resolution.name")} ${bb.json.text_at(i.data, "fields.status.name")}"
+    if said.lower().contains("duplicate") { "DUPLICATE" } else if is_unplanned(said) { "NOT_PLANNED" } else { "COMPLETED" }
+}
+
+/// Whether a status or a resolution of this name means the work won't happen.
+priv fn is_unplanned(name: str) -> bool {
+    ["won't", "wont", "cancel", "reject", "declin", "invalid", "duplicate", "abandon", "not planned", "cannot reproduce"].any({ word => name.lower().contains(word) })
+}
+
+pub fn Issue.comments(i: Issue) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<std.json.Value> = []
+    loop {
+        let page = i.site.call("GET", "${i.path()}/comment?startAt=${out.len()}&maxResults=100", .None)?
+        let items = bb.json.list_at(page, "comments")
+        for item in items { out.push(item.clone()) }
+        if items.is_empty() || out.len() >= (std.num.parse_u64(bb.json.text_at(page, "total")) ?? 0) { return out }
+    }
+}
+
+pub fn Issue.comment_url(i: Issue, comment: std.json.Value) -> str { "${i.web_url()}?focusedCommentId=${bb.json.text_at(comment, "id")}" }
+
+pub fn Issue.comment(i: Issue, text: str) -> str needs { bb.System } fails { bb.Stop } {
+    i.comment_url(i.site.call("POST", "${i.path()}/comment", .Some(bb.json.object([("body", bb.json.string(text))])))?)
+}
+
+pub fn Issue.children(i: Issue) -> Vec<Issue> needs { bb.System } fails { bb.Stop } {
+    i.site.search("parent = ${bb.api.filter_word(i.key())} ORDER BY created ASC", 1000)?
+}
+
+/// A tie between two issues: `id` is the link's own.
+pub struct Link {
+    id: str
+    issue: Issue
+}
+
+/// The issues tied to this one by Jira's "Blocks" links: those that block it, or those it blocks.
+pub fn Issue.blocks(i: Issue, is_blocker: bool) -> Vec<Link> {
+    let out: Vec<Link> = []
+    for link in bb.json.list_at(i.data, "fields.issuelinks") {
+        // A link's inward issue does the blocking, and its outward issue is blocked.
+        let other = bb.json.value_at(link, if is_blocker { "inwardIssue" } else { "outwardIssue" })
+        if bb.json.text_at(link, "type.name") == "Blocks" && !(other is .Null) {
+            out.push(Link { id: bb.json.text_at(link, "id"), issue: Issue { site: i.site.clone(), data: other } })
+        }
+    }
+    out
+}
+
+/// Links two issues so that `from` blocks, or duplicates, `to`.
+pub fn Site.link(s: Site, kind: str, from: str, to: str) needs { bb.System } fails { bb.Stop } {
+    let _ = s.call("POST", "issueLink", .Some(bb.json.object([("type", bb.json.object([("name", bb.json.string(kind))])), ("inwardIssue", key_of(from)), ("outwardIssue", key_of(to))])))?
+}
+
+priv fn key_of(key: str) -> std.json.Value { bb.json.object([("key", bb.json.string(key))]) }
+
+/// Whether a status or a resolution of this name says `reason`.
+priv fn says(name: str, reason: str) -> bool {
+    match reason {
+        "completed" => !is_unplanned(name),
+        "duplicate" => name.lower().contains("duplicate"),
+        _ => is_unplanned(name),
+    }
+}
+
+/// Moves it to a closed status, for `reason`: `completed`, `not planned` or `duplicate`.
+pub fn Issue.close(i: Issue, reason: str) needs { bb.System } fails { bb.Stop } {
+    let ways = i.transitions(["done"])?
+    if ways.is_empty() { fail bb.stop("${i.key()} can't be closed from ${bb.text.quoted(bb.json.text_at(i.data, "fields.status.name"))}: its workflow has no step to a finished status") }
+    for way in ways {
+        if says(bb.json.text_at(way, "to.name"), reason) { return i.follow(way, resolution_for(way, reason))? }
+    }
+    for way in ways {
+        if resolution_for(way, reason) is .Some(resolution) { return i.follow(way, .Some(resolution))? }
+    }
+    if reason == "completed" { return i.follow(ways[0], .None)? }
+    fail bb.stop("${i.key()}'s workflow can't say ${bb.text.quoted(reason)}; it goes to: ${std.text.join([bb.json.text_at(w, "to.name") for w in ways], ", ")}")
+}
+
+pub fn Issue.reopen(i: Issue) needs { bb.System } fails { bb.Stop } {
+    let ways = i.transitions(["new", "indeterminate"])?
+    if ways.is_empty() { fail bb.stop("${i.key()} can't be reopened: its workflow has no step back to an open status") }
+    i.follow(ways[0], .None)?
+}
+
+/// The steps its workflow allows now to statuses of these categories, in the categories' order.
+priv fn Issue.transitions(i: Issue, categories: Vec<str>) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    let all = bb.json.list_at(i.site.call("GET", "${i.path()}/transitions?expand=transitions.fields", .None)?, "transitions")
+    let out: Vec<std.json.Value> = []
+    for category in categories {
+        for way in all {
+            if bb.json.text_at(way, "to.statusCategory.key") == category { out.push(way.clone()) }
+        }
+    }
+    out
+}
+
+/// The first resolution that `way` offers and that says `reason`.
+priv fn resolution_for(way: std.json.Value, reason: str) -> Option<str> {
+    for value in bb.json.list_at(way, "fields.resolution.allowedValues") {
+        let name = bb.json.text_at(value, "name")
+        if says(name, reason) { return .Some(name) }
+    }
+    .None
+}
+
+priv fn Issue.follow(i: Issue, way: std.json.Value, resolution: Option<str>) needs { bb.System } fails { bb.Stop } {
+    let request: Vec<(str, std.json.Value)> = [("transition", bb.json.object([("id", bb.json.string(bb.json.text_at(way, "id")))]))]
+    if resolution is .Some(name) {
+        request.push(("fields", bb.json.object([("resolution", bb.json.object([("name", bb.json.string(name))]))])))
+    }
+    let _ = i.site.call("POST", "${i.path()}/transitions", .Some(bb.json.object(request)))?
+}

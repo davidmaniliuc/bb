@@ -1,0 +1,57 @@
+namespace bb.commands.issue
+
+/// Makes a branch for an issue. Jira ties it to the issue by the key in its name.
+pub fn develop(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.on("list") && ["name", "base", "checkout"].any({ flag => call.given(flag) }) {
+        fail bb.misuse("specify only one of `--list` or `--name`, `--base` and `--checkout`")
+    }
+    let issue = chosen(call)?
+    // `--repo` names the Jira project here, so the repository has a flag of its own.
+    let repo = if call.text("branch-repo") is .Some(text) { bb.repo.parse_repo(text)? } else { bb.repo.base_repo(bb.cli.Call { command: call.command })? }
+    let branches = "${repo.api_path()}/refs/branches"
+    let query = bb.api.with_query(branches, [("q", "name ~ ${bb.api.filter_word(issue.key())}"), ("pagelen", "100")])
+    // SHOP-1 is also in SHOP-12, so the filter's answer needs a second look.
+    let linked = [bb.json.text_at(b, "name") for b in bb.api.pages(query, 1000)?.items if names(bb.json.text_at(b, "name"), issue.key())]
+    if call.on("list") {
+        if linked.is_empty() { fail bb.stop("no linked branches found for ${issue.key()}") }
+        if std.sys.Stdio.is_tty(1) { bb.platform.print("\nShowing linked branches for ${issue.key()}\n\n")? }
+        let table = bb.output.Table { headers: ["branch", "url"] }
+        for name in linked { table.rows.push([bb.output.Cell { text: name.clone(), style: "36" }, bb.output.plain("${repo.web_url()}/branch/$name")]) }
+        return bb.output.print_table(table)?
+    }
+    let name = call.text("name") ?? "${issue.key()}-${slug(issue.title())}"
+    if !names(name, issue.key()) { fail bb.stop("Jira finds an issue's branches by its key, so the name has to contain ${issue.key()}") }
+    if linked.contains(name) {
+        std.sys.Stdio.eprintln("Using existing linked branch ${bb.text.quoted(name)}")
+    } else {
+        let target = bb.repo.resolve_ref(repo, call.text("base") ?? "")?
+        let _ = bb.api.call("POST", branches, .Some(bb.json.object([("name", bb.json.string(name)), ("target", bb.json.object([("hash", bb.json.string(target))]))])))?
+    }
+    bb.platform.print("${bb.HOST}/${repo.full_name()}/branch/$name\n")?
+    if !call.on("checkout") { return }
+    for remote in bb.repo.remotes()? {
+        if remote.repo.full_name().lower() != repo.full_name().lower() { continue }
+        bb.platform.git_attached(["fetch", remote.name.clone(), "+refs/heads/$name:refs/remotes/${remote.name}/$name"])?
+        let is_here = bb.platform.git_succeeds(["show-ref", "--verify", "--quiet", "refs/heads/$name"])?
+        return bb.platform.git_attached(if is_here { ["checkout", name] } else { ["checkout", "-b", name.clone(), "--track", "${remote.name}/$name"] })?
+    }
+    fail bb.stop("can't find corresponding remote for ${repo.full_name()}")
+}
+
+/// Whether a branch called `name` mentions the issue `key`, and not only a longer key.
+priv fn names(name: str, key: str) -> bool {
+    let (_, after) = bb.text.cut(name.upper(), key)
+    let rest = after ?? return false
+    rest.is_empty() || !(rest.byte(0) >= '0' && rest.byte(0) <= '9')
+}
+
+/// `title` as part of a branch's name.
+priv fn slug(title: str) -> str {
+    let words: Vec<str> = []
+    let length: u64 = 0
+    for word in bb.commands.repo.slug_of(title.replace(".", "-").replace("_", "-")).split("-") {
+        length += word.len() + 1
+        if !word.is_empty() && length <= 50 { words.push(word.clone()) }
+    }
+    std.text.join(words, "-")
+}

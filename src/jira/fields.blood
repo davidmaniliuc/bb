@@ -1,0 +1,77 @@
+namespace bb.jira
+
+pub fn Issue.export(i: Issue, wanted: Vec<str>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let members: Vec<(str, std.json.Value)> = []
+    for name in wanted { members.push((name.clone(), i.field(name)?)) }
+    bb.json.object(members)
+}
+
+/// One field under its gh name. What Jira doesn't have is `null`, `false` or empty.
+priv fn Issue.field(i: Issue, name: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    match name {
+        "assignees" => {
+            let person = bb.json.value_at(i.data, "fields.assignee")
+            bb.json.array(if person is .Null { [] } else { [user(person)] })
+        },
+        "author" => user(bb.json.value_at(i.data, "fields.reporter")),
+        "body" => bb.json.string(i.body()),
+        "closed" => bb.json.boolean(i.is_closed()),
+        "closedAt" => {
+            let date = bb.json.text_at(i.data, "fields.resolutiondate")
+            if date.is_empty() { .Null } else { bb.json.string(bb.text.utc(read_time(date))) }
+        },
+        "comments" => bb.json.array([bb.json.object([
+            ("id", bb.json.string(bb.json.text_at(c, "id"))),
+            ("author", user(bb.json.value_at(c, "author"))),
+            ("body", bb.json.string(bb.json.text_at(c, "body"))),
+            ("createdAt", bb.json.string(bb.text.utc(read_time(bb.json.text_at(c, "created"))))),
+            ("url", bb.json.string(i.comment_url(c))),
+        ]) for c in i.comments()?]),
+        "createdAt" => bb.json.string(bb.text.utc(i.created_at())),
+        "updatedAt" => bb.json.string(bb.text.utc(i.updated_at())),
+        "id" => bb.json.string(i.key()),
+        "isPinned" => bb.json.boolean(false),
+        "issueType" => bb.json.object([("id", bb.json.string(bb.json.text_at(i.data, "fields.issuetype.id"))), ("name", bb.json.string(i.kind()))]),
+        "labels" => bb.json.array([bb.json.object([("name", bb.json.string(l)), ("description", bb.json.string("")), ("color", bb.json.string(""))]) for l in i.labels()]),
+        "milestone" => {
+            let names = i.versions()
+            if names.is_empty() { .Null } else { bb.json.object([("title", bb.json.string(names[0]))]) }
+        },
+        "number" => bb.json.number(std.num.parse_u64(bb.text.cut(i.key(), "-").1 ?? "") ?? 0),
+        "parent" => {
+            let parent = bb.json.value_at(i.data, "fields.parent")
+            if parent is .Null { .Null } else { Issue { site: i.site.clone(), data: parent }.brief() }
+        },
+        "blockedBy" => bb.json.array([link.issue.brief() for link in i.blocks(true)]),
+        "blocking" => bb.json.array([link.issue.brief() for link in i.blocks(false)]),
+        "subIssues" => bb.json.array([child.brief() for child in i.children()?]),
+        "subIssuesSummary" => {
+            let all = i.children()?
+            let done = closed_among(all)
+            bb.json.object([("completed", bb.json.number(done)), ("percentCompleted", bb.json.number(if all.is_empty() { 0 } else { done * 100 / all.len() })), ("total", bb.json.number(all.len()))])
+        },
+        "state" => bb.json.string(i.state()),
+        "stateReason" => bb.json.string(i.reason()),
+        "title" => bb.json.string(i.title()),
+        "url" => bb.json.string(i.web_url()),
+        _ => bb.json.array([]),
+    }
+}
+
+pub fn closed_among(issues: Vec<Issue>) -> u64 {
+    let done: u64 = 0
+    for issue in issues {
+        if issue.is_closed() { done += 1 }
+    }
+    done
+}
+
+/// An issue as it appears inside another.
+priv fn Issue.brief(i: Issue) -> std.json.Value {
+    bb.json.object([("id", bb.json.string(i.key())), ("state", bb.json.string(i.state())), ("title", bb.json.string(i.title())), ("url", bb.json.string(i.web_url()))])
+}
+
+priv fn user(person: std.json.Value) -> std.json.Value {
+    let name = bb.json.text_at(person, "displayName")
+    bb.json.object([("id", bb.json.string(bb.json.text_at(person, "accountId"))), ("login", bb.json.string(name)), ("name", bb.json.string(name))])
+}

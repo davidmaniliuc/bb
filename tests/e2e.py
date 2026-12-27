@@ -27,16 +27,25 @@ WINDOWS = sys.platform == "win32"
 BB = ROOT / ("bb.exe" if WINDOWS else "bb")
 TOKEN = 'ATATT3x"Ff\\GF0_secret=1A2B'
 EMAIL = "ana@example.com"
-KNOWN = [
-    (methods.split(), re.compile("^" + re.sub(r"\{name\}", ".+", path).replace("{path}", ".*").replace("{", "(?P<_").replace("}", ">[^/]+)") + "/?$"))
-    for methods, path in (
-        line.rsplit(" ", 1) for line in (ROOT / "tests/bitbucket_paths.txt").read_text(encoding="utf-8").splitlines() if line[0] != "#"
-    )
-]
+GATEWAY = "/jira/ex/jira/11111111-2222-3333-4444-555555555555"
+
+
+def known(file, before=""):
+    for line in (ROOT / "tests" / file).read_text(encoding="utf-8").splitlines():
+        if line[0] != "#":
+            methods, path = line.rsplit(" ", 1)
+            shape = re.sub(r"\{name\}", ".+", path).replace("{path}", ".*").replace("{", "(?P<_").replace("}", ">[^/]+)")
+            yield methods.split(), re.compile(f"^{before}{shape}/?$")
+
+
+KNOWN = [*known("bitbucket_paths.txt"), *known("jira_paths.txt", "/jira"), *known("jira_paths.txt", GATEWAY), (["GET"], re.compile("^/jira/_edge/tenant_info$"))]
 
 
 class Bitbucket(http.server.BaseHTTPRequestHandler):
-    """Answers from `server.answers`, and refuses anything the real API doesn't have."""
+    """Stands in for Bitbucket and, under /jira, for a Jira site and Atlassian's gateway.
+
+    Answers from `server.answers`, and refuses anything the real APIs don't have.
+    """
 
     def handle_any(self):
         url = urlsplit(self.path)
@@ -104,7 +113,7 @@ class Case(unittest.TestCase):
             self.addCleanup(self.forget_credentials)
 
     def forget_credentials(self):
-        for name in (EMAIL, "ana"):
+        for name in (EMAIL, "ana", f"acme.atlassian.net:{EMAIL}"):
             subprocess.run(["cmdkey", f"/delete:{self.env['BB_KEYCHAIN']}bb:bitbucket.org:{name}"], capture_output=True)
 
     def spies(self):
@@ -977,6 +986,203 @@ class Pipelines(Work):
     def test_missing_commands_say_what_to_do(self):
         for command in ("delete", "download"):
             self.assertIn("Instead, ", self.bb("run", command, "42", code=1).stderr)
+
+
+JIRA = "/jira/rest/api/2"
+
+
+def person(name, uuid):
+    return {"accountId": uuid, "displayName": name}
+
+
+def issue(number=12, status="new", **fields):
+    names = {"new": "To Do", "done": "Done"}
+    return {"id": str(number), "key": f"SHOP-{number}", "fields": {
+        "summary": "Cart: it's broken!", "description": "Steps\n# one", "status": {"name": names[status], "statusCategory": {"key": status}},
+        "reporter": person("Ana Pop", "a1"), "assignee": person("Bo Li", "b1"), "labels": ["bug", "ui"], "resolution": None, "resolutiondate": None,
+        "created": "2026-03-10T14:00:00.000+0200", "updated": "2026-03-11T12:00:00.000+0000", "fixVersions": [{"name": "1.0"}],
+        "issuetype": {"id": "3", "name": "Task", "hierarchyLevel": 0}, "parent": {"key": "SHOP-1", "fields": {"summary": "Epic", "status": {"statusCategory": {"key": "new"}}}},
+        "issuelinks": [{"id": "77", "type": {"name": "Blocks"}, "inwardIssue": {"key": "SHOP-3", "fields": {"summary": "First", "status": {"statusCategory": {"key": "done"}}}}}],
+        **fields}}
+
+
+def way(number, name, category, resolutions=()):
+    fields = {"resolution": {"allowedValues": [{"name": r} for r in resolutions]}} if resolutions else {}
+    return {"id": str(number), "name": name, "to": {"name": name, "statusCategory": {"key": category}}, "fields": fields}
+
+
+class Issues(Work):
+    def setUp(self):
+        super().setUp()
+        self.env |= {"BB_JIRA_TOKEN": TOKEN, "BB_JIRA_SITE": "acme.atlassian.net"}
+        self.git("config", "bb.jira-project", "SHOP")
+        self.jira("GET", "myself", person("Ana Pop", "a1"))
+        self.jira("GET", "issue/SHOP-12", issue())
+        self.jira("GET", "issue/SHOP-12/comment", {"total": 2, "comments": [
+            {"id": "5", "author": person("Ana Pop", "a1"), "body": "mine", "created": "2026-03-10T12:00:00.000+0000", "updated": "2026-03-10T12:00:00.000+0000"},
+            {"id": "6", "author": person("Bo Li", "b1"), "body": "his", "created": "2026-03-10T12:00:00.000+0000", "updated": "2026-03-10T13:00:00.000+0000"}]})
+        self.jira("POST", "search/jql", {"issues": [issue()], "isLast": True})
+        self.jira("GET", "issue/createmeta/SHOP/issuetypes", {"issueTypes": [
+            {"name": "Epic", "hierarchyLevel": 1}, {"name": "Bug", "hierarchyLevel": 0}, {"name": "Task", "hierarchyLevel": 0}, {"name": "Sub-task", "subtask": True, "hierarchyLevel": -1}]})
+        for name in ("issue", "issue/SHOP-12", "issueLink", "issue/SHOP-12/transitions"):
+            for method in ("POST", "PUT"):
+                self.jira(method, name, (204, None))
+
+    def jira(self, method, path, answer):
+        self.answers[method, f"{JIRA}/{path}"] = answer
+
+    def sent(self, method, path):
+        return [json.loads(s["body"]) for s in self.server.seen if (s["method"], s["path"]) == (method, f"{JIRA}/{path}")]
+
+    def test_list(self):
+        self.assertEqual(self.bb("issue", "list").stdout, "SHOP-12\tOPEN\tCart: it's broken!\tbug, ui\t2026-03-11T12:00:00Z\n")
+        self.assertEqual(self.body()["jql"], 'project = "SHOP" AND statusCategory != Done ORDER BY created DESC')
+        self.jira("GET", "user/search", [person("Bo Li", "b1"), person("Bo Liang", "b2")])
+        self.bb("issue", "list", "-s", "closed", "-A", "@me", "-a", "bo li", "-l", "bug,ui", "-S", 'say "hi"', "--type", "Bug", "-R", "web")
+        self.assertEqual(self.body()["jql"], 'project = "WEB" AND statusCategory = Done AND reporter = "a1" AND assignee = "b1" AND labels = "bug" AND labels = "ui" '
+                         'AND issuetype = "Bug" AND text ~ "say \\"hi\\"" ORDER BY created DESC')
+        self.assertIn("could be any of 2 people", self.bb("issue", "list", "-a", "bo", code=1).stderr)
+
+    def test_list_reads_every_page(self):
+        def page(seen):
+            return {"issues": [issue(2)]} if "nextPageToken" in json.loads(seen["body"]) else {"issues": [issue(1)], "nextPageToken": "n"}
+        self.jira("POST", "search/jql", page)
+        self.assertEqual(self.bb("issue", "list", "--json", "number", "-q", ".[].number").stdout, "1\n2\n")
+        self.assertEqual(self.bb("issue", "list", "-L", "1", "--json", "number", "-q", ".[].number").stdout, "1\n")
+
+    def test_every_json_field_works(self):
+        table = (ROOT / "src/cli/command_table.blood").read_text(encoding="utf-8")
+        fields = table.split("\nC\tissue view\t")[1].split("\nJ\t")[1].split("\n")[0]
+        got = json.loads(self.bb("issue", "view", "12", "--json", fields).stdout)
+        self.assertEqual(sorted(got), sorted(fields.split(",")))
+        self.assertEqual((got["number"], got["state"], got["createdAt"], got["url"]), (12, "OPEN", "2026-03-10T12:00:00Z", "https://acme.atlassian.net/browse/SHOP-12"))
+        self.assertEqual((got["blockedBy"][0]["id"], got["blockedBy"][0]["state"], got["parent"]["title"], got["milestone"]), ("SHOP-3", "CLOSED", "Epic", {"title": "1.0"}))
+        self.assertEqual((len(got["comments"]), got["assignees"][0]["login"], got["subIssuesSummary"]["total"]), (2, "Bo Li", 1))
+
+    def test_view(self):
+        shown = self.bb("issue", "view", "12").stdout
+        self.assertEqual(shown, "title:\tCart: it's broken!\nstate:\tOPEN\nauthor:\tAna Pop\nlabels:\tbug, ui\ncomments:\t2\nassignees:\tBo Li\nprojects:\t\n"
+                         "milestone:\t1.0\nissue-type:\tTask\nparent:\tSHOP-1\nsub-issues:\tSHOP-12\nsub-issues-completed:\t0/1\nblocked-by:\tSHOP-3\nblocking:\t\n"
+                         "number:\tSHOP-12\n--\nSteps\n# one\n")
+        for name in ("#12", "shop-12", "https://acme.atlassian.net/browse/SHOP-12"):
+            self.assertEqual(self.bb("issue", "view", name).stdout, shown, name)
+        self.assertIn("author:\tBo Li\nassociation:\tnone\nedited:\ttrue\nstatus:\tnone\n--\nhis\n--\n", self.bb("issue", "view", "12", "-c").stdout)
+        self.jira("GET", "issue/SHOP-9", (404, {"errorMessages": ["Issue does not exist."], "errors": {}}))
+        self.assertIn("Issue does not exist. (HTTP 404)", self.bb("issue", "view", "9", code=1).stderr)
+
+    def test_create(self):
+        self.jira("POST", "issue", (201, {"key": "SHOP-20"}))
+        self.jira("GET", "user/search", [person("Bo Li", "b1")])
+        self.assertEqual(self.bb("issue", "create", "-t", "T", "-b", "B").stdout, "https://acme.atlassian.net/browse/SHOP-20\n")
+        self.assertEqual(self.body(), {"fields": {"project": {"key": "SHOP"}, "summary": "T", "issuetype": {"name": "Task"}, "description": "B"}})
+        self.bb("issue", "create", "-t", "T", "-b", "", "--type", "bug", "-a", "bo", "-l", "x", "-l", "y", "-m", "1.0", "--blocked-by", "12", "--blocking", "13")
+        self.assertEqual(self.sent("POST", "issue")[1]["fields"], {
+            "project": {"key": "SHOP"}, "summary": "T", "issuetype": {"name": "Bug"}, "assignee": {"accountId": "b1"}, "labels": ["x", "y"], "fixVersions": [{"name": "1.0"}]})
+        self.assertEqual([(l["inwardIssue"]["key"], l["outwardIssue"]["key"]) for l in self.sent("POST", "issueLink")], [("SHOP-12", "SHOP-20"), ("SHOP-20", "SHOP-13")])
+        self.bb("issue", "create", "-t", "T", "-b", "", "--parent", "12")
+        self.assertEqual((self.body()["fields"]["issuetype"], self.body()["fields"]["parent"]), ({"name": "Sub-task"}, {"key": "SHOP-12"}))
+        self.assertIn("available types: Epic, Bug, Task, Sub-task", self.bb("issue", "create", "-t", "T", "-b", "", "--type", "x", code=1).stderr)
+        self.assertIn("must provide `--title` and `--body`", self.bb("issue", "create", "-t", "T", code=1).stderr)
+
+    def test_edit(self):
+        self.jira("DELETE", "issueLink/77", (204, None))
+        self.bb("issue", "edit", "12", "-t", "T", "--add-label", "x", "--remove-label", "bug", "--remove-milestone", "--remove-assignee", "@me")
+        self.assertEqual(self.body(), {"fields": {"summary": "T", "fixVersions": []}, "update": {"labels": [{"add": "x"}, {"remove": "bug"}]}})
+        self.jira("GET", "user/search", [person("Bo Li", "b1")])
+        self.bb("issue", "edit", "12", "--remove-assignee", "Bo Li", "--remove-blocked-by", "3")
+        self.assertEqual(self.sent("PUT", "issue/SHOP-12")[-1], {"fields": {"assignee": None}})
+        self.assertEqual(self.last()["path"], f"{JIRA}/issueLink/77")
+        self.assertIn("field to edit flag required", self.bb("issue", "edit", "12", code=1).stderr)
+
+    def test_close_follows_the_workflow(self):
+        ways = {"transitions": [way(1, "In Progress", "indeterminate"), way(2, "Cancelled", "done"), way(3, "Done", "done", ["Won't Do", "Fixed"])]}
+        self.jira("GET", "issue/SHOP-12/transitions", ways)
+        self.assertIn("Closed issue SHOP-12 (Cart: it's broken!)", self.bb("issue", "close", "12").stderr)
+        self.assertEqual(self.body(), {"transition": {"id": "3"}, "fields": {"resolution": {"name": "Fixed"}}})
+        self.bb("issue", "close", "12", "-r", "not planned")
+        self.assertEqual(self.body(), {"transition": {"id": "2"}})
+        seen = len(self.sent("POST", "issue/SHOP-12/transitions"))
+        self.jira("GET", "issue/SHOP-13", issue(13))
+        self.assertIn("can't say \"duplicate\"; it goes to: Cancelled, Done", self.bb("issue", "close", "12", "--duplicate-of", "13", code=1).stderr)
+        self.assertEqual((len(self.sent("POST", "issue/SHOP-12/transitions")), self.sent("POST", "issueLink")), (seen, []))
+        ways["transitions"][2] = way(3, "Done", "done", ["Fixed", "Duplicate"])
+        self.bb("issue", "close", "12", "--duplicate-of", "13")
+        self.assertEqual(self.sent("POST", "issue/SHOP-12/transitions")[-1]["fields"], {"resolution": {"name": "Duplicate"}})
+        self.assertEqual(self.body(), {"type": {"name": "Duplicate"}, "inwardIssue": {"key": "SHOP-12"}, "outwardIssue": {"key": "SHOP-13"}})
+
+    def test_reopen(self):
+        self.assertIn("is already open", self.bb("issue", "reopen", "12").stderr)
+        self.jira("GET", "issue/SHOP-12", issue(status="done"))
+        self.assertIn("is already closed", self.bb("issue", "close", "12").stderr)
+        self.jira("GET", "issue/SHOP-12/transitions", {"transitions": [way(1, "In Progress", "indeterminate"), way(4, "To Do", "new")]})
+        self.assertIn("Reopened issue SHOP-12", self.bb("issue", "reopen", "12").stderr)
+        self.assertEqual(self.body(), {"transition": {"id": "4"}})
+
+    def test_comment(self):
+        self.jira("POST", "issue/SHOP-12/comment", (201, {"id": "9"}))
+        self.jira("PUT", "issue/SHOP-12/comment/5", {"id": "5"})
+        self.jira("DELETE", "issue/SHOP-12/comment/5", (204, None))
+        self.assertEqual(self.bb("issue", "comment", "12", "-b", "hi").stdout, "https://acme.atlassian.net/browse/SHOP-12?focusedCommentId=9\n")
+        self.assertEqual(self.body(), {"body": "hi"})
+        self.assertIn("focusedCommentId=5", self.bb("issue", "comment", "12", "--edit-last", "-F", "-", stdin="new").stdout)
+        self.bb("issue", "comment", "12", "--delete-last", "--yes")
+        self.assertEqual(self.last()["method"], "DELETE")
+
+    def test_delete(self):
+        self.jira("DELETE", "issue/SHOP-12", (204, None))
+        self.assertIn("--yes required", self.bb("issue", "delete", "12", code=1).stderr)
+        self.bb("issue", "delete", "12", "--yes")
+        self.assertEqual(self.last()["method"], "DELETE")
+
+    def test_develop(self):
+        branches = f"{REPO}/refs/branches"
+        self.answers["GET", f"{branches}/main"] = {"target": {"hash": FULL}}
+        self.answers["GET", branches] = {"values": [{"name": "SHOP-123-other"}]}
+        self.answers["POST", branches] = (201, {})
+        self.assertEqual(self.bb("issue", "develop", "12").stdout, "bitbucket.org/acme/shop/branch/SHOP-12-cart-it-s-broken\n")
+        self.assertEqual(self.body(), {"name": "SHOP-12-cart-it-s-broken", "target": {"hash": FULL}})
+        self.assertIn("no linked branches", self.bb("issue", "develop", "12", "--list", code=1).stderr)
+        self.assertIn("has to contain SHOP-12", self.bb("issue", "develop", "12", "-n", "fix", code=1).stderr)
+        self.answers["GET", branches] = {"values": [{"name": "fix/shop-12"}]}
+        self.assertEqual(self.bb("issue", "develop", "12", "--list").stdout, "fix/shop-12\thttps://bitbucket.org/acme/shop/branch/fix/shop-12\n")
+
+    def test_status(self):
+        self.assertIn("Relevant issues in SHOP\n\nIssues assigned to you\n  SHOP-12\tOPEN\t", self.bb("issue", "status").stdout)
+
+    def test_labels(self):
+        self.jira("GET", "label", {"values": ["bug", "ui"], "isLast": True})
+        self.assertEqual(self.bb("label", "list").stdout, "bug\t\t\nui\t\t\n")
+        self.assertIn("Instead, add or remove one with `bb issue edit", self.bb("label", "create", "x", code=1).stderr)
+
+    def test_which_project(self):
+        self.git("config", "--unset", "bb.jira-project")
+        self.assertIn("git config bb.jira-project KEY", self.bb("issue", "list", code=1).stderr)
+        self.bb("issue", "list", env={"BB_JIRA_PROJECT": "web"})
+        self.assertIn('project = "WEB"', self.body()["jql"])
+        self.assertIn("takes a project's key", self.bb("issue", "list", "-R", "acme/shop", code=1).stderr)
+
+    def test_login_through_the_gateway(self):
+        del self.env["BB_JIRA_TOKEN"], self.env["BB_JIRA_SITE"], self.env["BB_TOKEN"]
+        self.assertIn("auth login --hostname NAME.atlassian.net", self.bb("issue", "list", code=4).stderr)
+        self.login()
+        self.jira("GET", "myself", (401, None))
+        self.answers["GET", "/jira/_edge/tenant_info"] = {"cloudId": GATEWAY.rsplit("/", 1)[1]}
+        self.answers["GET", f"{GATEWAY}/rest/api/2/myself"] = person("Ana Pop", "a1")
+        self.answers["POST", f"{GATEWAY}/rest/api/2/search/jql"] = {"issues": [issue()]}
+        self.login("--hostname", "acme.atlassian.net")
+        self.assertIn("SHOP-12", self.bb("issue", "list").stdout)
+        hosts = json.loads(self.bb("auth", "status", "--json", "hosts").stdout)["hosts"]
+        self.assertEqual({host: found[0]["state"] for host, found in hosts.items()}, {"bitbucket.org": "success", "acme.atlassian.net": "success"})
+        self.assertIn("specify `--hostname`", self.bb("auth", "logout", code=1).stderr)
+        self.bb("auth", "logout", "--hostname", "acme.atlassian.net")
+        self.assertEqual(self.bb("auth", "token").stdout, TOKEN + "\n")
+        self.bb("auth", "token", "--hostname", "acme.atlassian.net", code=1)
+        self.assertNotIn(TOKEN, self.arguments.read_text())
+        self.assertIn("bb works with bitbucket.org and with Jira sites", self.bb("auth", "login", "--hostname", "evil.example", code=1).stderr)
+
+    def test_missing_commands_say_what_to_do(self):
+        for command in ("pin", "lock", "transfer"):
+            self.assertIn("Instead, ", self.bb("issue", command, "12", code=1).stderr)
 
 
 if __name__ == "__main__":

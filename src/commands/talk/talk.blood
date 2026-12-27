@@ -1,0 +1,62 @@
+/// What the comments of pull requests and of issues have in common.
+namespace bb.commands.talk
+
+/// Refuses the flag combinations that gh refuses on its `comment` commands.
+pub fn check_comment_flags(call: bb.cli.Call) needs { std.sys.Stdio } fails { bb.Stop } {
+    let is_editing = call.on("edit-last")
+    let is_deleting = call.on("delete-last")
+    let ways: u64 = 0
+    for flag in ["body", "body-file", "editor", "web"] {
+        if call.given(flag) { ways += 1 }
+    }
+    if call.on("create-if-none") && !is_editing { fail bb.misuse("`--create-if-none` can only be used with `--edit-last`") }
+    if call.on("yes") && !is_deleting { fail bb.misuse("`--yes` should only be used with `--delete-last`") }
+    if is_deleting && ways > 0 { fail bb.misuse("should not provide comment body when using `--delete-last`") }
+    if is_deleting && !call.on("yes") && !bb.platform.can_prompt() { fail bb.misuse("should provide `--yes` to confirm deletion in non-interactive mode") }
+    if ways > 1 { fail bb.misuse("specify only one of `--body`, `--body-file`, `--editor`, or `--web`") }
+    if ways == 0 && !is_deleting && !bb.platform.can_prompt() { fail bb.misuse("flags required when not running interactively") }
+}
+
+pub fn confirm_deletion(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if !call.on("yes") {
+        bb.platform.print("${bb.platform.styled("!", "33", 1)} Deleted comments cannot be recovered.\n")?
+        if !bb.platform.confirm("Delete the comment?", false)? { fail bb.stop("deletion not confirmed") }
+    }
+}
+
+/// One comment, wherever it was made.
+pub struct Remark {
+    author: str
+    created_on: str
+    is_edited: bool
+    /// The file it is about, or an empty string.
+    file: str = ""
+    text: str
+}
+
+/// The form for scripts.
+pub fn Remark.raw(r: Remark) -> str {
+    "author:\t${r.author}\nassociation:\tnone\nedited:\t${r.is_edited}\nstatus:\tnone\n--\n${r.text}\n--\n"
+}
+
+/// The form for a person: every comment, or the newest and how many are hidden.
+pub fn conversation(remarks: Vec<Remark>, shows_all: bool) -> str needs { bb.System } {
+    let out = ""
+    let shown = if shows_all || remarks.is_empty() { remarks.clone() } else { remarks.slice(remarks.len() - 1, remarks.len()) }
+    let hidden = remarks.len() - shown.len()
+    if hidden > 0 { out.push("${bb.platform.styled("———————— Not showing ${bb.text.plural(hidden, "comment")} ————————", "90", 1)}\n\n\n") }
+    for i in 0..shown.len() {
+        let remark = shown[i].clone()
+        out.push("${bb.platform.styled(remark.author, "1", 1)} • ${bb.text.ago(remark.created_on, std.sys.Clock.wall())}")
+        if remark.is_edited { out.push(" • Edited") }
+        if i + 1 == shown.len() { out.push(" • ${bb.platform.styled("Newest comment", "1;36", 1)}") }
+        if !remark.file.is_empty() { out.push("\n  ${bb.platform.styled("on ${remark.file}", "90", 1)}") }
+        out.push("\n\n${indented(remark.text.trim())}\n\n")
+    }
+    if hidden > 0 { out.push("${bb.platform.styled("Use --comments to view the full conversation", "90", 1)}\n") }
+    out
+}
+
+pub fn indented(text: str) -> str {
+    std.text.join([if line.is_empty() { "" } else { "  $line" } for line in text.lines()], "\n")
+}

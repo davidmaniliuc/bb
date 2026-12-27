@@ -1,0 +1,41 @@
+namespace bb.commands.issue
+
+pub fn close(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let reason = call.text("reason") ?? if call.given("duplicate-of") { "duplicate" } else { "completed" }
+    if !(reason is "completed" | "not planned" | "duplicate") { fail bb.misuse("invalid argument ${bb.text.quoted(reason)} for \"-r, --reason\" flag: valid values are {completed|not planned|duplicate}") }
+    if call.given("duplicate-of") && reason != "duplicate" { fail bb.misuse("`--duplicate-of` can only be used with `--reason duplicate`") }
+    let issue = chosen(call)?
+    if issue.is_closed() { return bb.platform.warn("Issue ${issue.label()} is already closed") }
+    let original = ""
+    if call.text("duplicate-of") is .Some(text) {
+        let project = bb.jira.project(call)?
+        original = project.site.load(project.issue_key(text)?)?.key()
+        if original == issue.key() { fail bb.misuse("`--duplicate-of` cannot reference the current issue") }
+    }
+    // Closing comes first: it can be refused, and then nothing should have been said.
+    issue.close(reason)?
+    if !original.is_empty() { issue.site.link("Duplicate", issue.key(), original)? }
+    if call.text("comment") is .Some(text) { let _ = issue.comment(text)? }
+    bb.platform.removed("Closed issue ${issue.label()}")
+}
+
+pub fn reopen(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let issue = chosen(call)?
+    if !issue.is_closed() { return bb.platform.warn("Issue ${issue.label()} is already open") }
+    issue.reopen()?
+    if call.text("comment") is .Some(text) { let _ = issue.comment(text)? }
+    bb.platform.done("Reopened issue ${issue.label()}")
+}
+
+pub fn delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_sure = call.on("yes")
+    if !is_sure && !bb.platform.can_prompt() { fail bb.misuse("--yes required when not running interactively") }
+    let issue = chosen(call)?
+    if !is_sure {
+        bb.platform.print("${bb.platform.styled("!", "33", 1)} Deleted issues cannot be recovered.\n")?
+        let typed = bb.platform.ask("Type ${issue.key()} to confirm deletion:", "")?
+        if typed != issue.key() { fail bb.stop("You entered ${bb.text.quoted(typed)}, so nothing was deleted") }
+    }
+    let _ = issue.site.call("DELETE", issue.path(), .None)?
+    if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("${bb.platform.styled("✔", "31", 2)} Deleted issue ${issue.label()}.") }
+}
