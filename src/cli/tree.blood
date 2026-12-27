@@ -34,6 +34,20 @@ pub struct Tree {
 priv const EXTRA_TABLE: str = r#"C	auth git-credential		HIDDEN	bb auth git-credential {get|store|erase}	Implements git credential helper protocol
 C	auth login
 F	e	email	string	The Atlassian account email that owns the API token
+C	issue list
+F		jql	query	Filter with a query in Jira's own language
+F		status	strings	Filter by status in the workflow, such as "In Review"
+J	status,priority,dueDate
+C	issue status
+J	status,priority,dueDate
+C	issue view
+J	status,priority,dueDate
+C	issue edit
+F		status	name	Move the issue to this status of its workflow
+C	search issues
+F		jql	query	Filter with a query in Jira's own language
+F		status	strings	Filter by status in the workflow, such as "In Review"
+J	status,priority,dueDate
 C	skill install	add	AVAILABLE COMMANDS	bb skill install [flags]	Teach your AI agents to use bb
 C	skill update		AVAILABLE COMMANDS	bb skill update	Update bb's skill where it is installed
 C	update		ADDITIONAL COMMANDS	bb update	Update bb to the newest release"#
@@ -73,7 +87,7 @@ priv fn read_table(mut tree: Tree, table: str) {
                 help: cells[4].clone(),
             }),
             _ => {
-                tree.commands[at].json_fields = bb.text.comma_list(cells[1])
+                for name in bb.text.comma_list(cells[1]) { tree.commands[at].json_fields.push(name.clone()) }
             },
         }
     }

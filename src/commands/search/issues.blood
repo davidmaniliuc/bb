@@ -6,9 +6,12 @@ pub fn issues(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fa
     let sort = one_of(call, "sort", ["created", "updated"])?
     let order = one_of(call, "order", ["asc", "desc"])? ?? "desc"
     let site = bb.jira.site()?
-    let jql = std.text.join(read_issue_conditions(site, call)?, " AND ")
+    let conditions = read_issue_conditions(site, call)?
+    let (own, own_order) = bb.jira.own_conditions(call)
+    for condition in own { conditions.push(condition.clone()) }
+    let jql = std.text.join(conditions, " AND ")
     if jql.is_empty() { fail bb.misuse("specify search keywords or flags") }
-    let ordered = "$jql ORDER BY ${sort ?? "created"} ${if sort.is_some() { order.upper() } else { "DESC" }}"
+    let ordered = if sort.is_none() && !own_order.is_empty() { "$jql $own_order" } else { "$jql ORDER BY ${sort ?? "created"} ${if sort.is_some() { order.upper() } else { "DESC" }}" }
     if call.on("web") { return bb.platform.open_browser("https://${site.host}/issues/?jql=${bb.api.escaped(ordered)}")? }
     let found = site.search(ordered, limit)?
     if wanted is .Some(fields) {

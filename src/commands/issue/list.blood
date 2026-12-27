@@ -4,7 +4,8 @@ namespace bb.commands.issue
 pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
     if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
-    let state = call.text("state") ?? "open"
+    // A status or a query says for itself whether finished issues count.
+    let state = call.text("state") ?? if call.given("jql") || call.given("status") { "all" } else { "open" }
     if !(state is "open" | "closed" | "all") { fail bb.misuse("invalid argument ${bb.text.quoted(state)} for \"-s, --state\" flag: valid values are {open|closed|all}") }
     let wanted = bb.output.json_wanted(command, call)?
     let project = bb.jira.project(call)?
@@ -16,12 +17,16 @@ pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     if call.text("milestone") is .Some(name) { conditions.push("fixVersion = ${quoted(name)}") }
     if call.text("type") is .Some(name) { conditions.push("issuetype = ${quoted(name)}") }
     if call.text("search") is .Some(words) { conditions.push("text ~ ${quoted(words)}") }
+    let (own, order) = bb.jira.own_conditions(call)
+    for condition in own { conditions.push(condition.clone()) }
+    if order.is_empty() { order = "ORDER BY created DESC" }
     let has_filters = conditions.len() > 2 || state != "open"
     let jql = std.text.join(conditions, " AND ")
     if call.on("web") {
-        return bb.platform.open_browser("https://${project.site.host}/issues/?jql=${bb.api.escaped("$jql ORDER BY created DESC")}")?
+        return bb.platform.open_browser("https://${project.site.host}/issues/?jql=${bb.api.escaped("$jql $order")}")?
     }
-    let found = project.site.search("$jql ORDER BY created DESC", limit)?
+    let found = project.site.search("$jql $order", limit)?
+    if found.is_empty() && (call.text("search") ?? "").contains("=") { bb.platform.warn("`--search` looks for words in issues; a query goes in `--jql`") }
     if wanted is .Some(fields) {
         let out: Vec<std.json.Value> = []
         for issue in found { out.push(issue.export(fields)?) }
@@ -48,10 +53,11 @@ priv fn quoted(text: str) -> str { bb.api.filter_word(text) }
 
 priv fn print_issues(issues: Vec<bb.jira.Issue>, indent: str) needs { bb.System } fails { bb.Stop } {
     let tty = std.sys.Stdio.is_tty(1)
-    let table = bb.output.Table { headers: ["id", "title", "labels", "updated"] }
+    let table = bb.output.Table { headers: if tty { ["id", "status", "title", "labels", "updated"] } else { ["id", "state", "title", "labels", "updated"] } }
     for issue in issues {
         let row: Vec<bb.output.Cell> = [bb.output.Cell { text: "$indent${issue.key()}", style: if issue.is_closed() { "35" } else { "32" } }]
-        if !tty { row.push(bb.output.plain(issue.state())) }
+        // A script gets gh's columns.
+        row.push(bb.output.plain(if tty { issue.status() } else { issue.state() }))
         row.push(bb.output.plain(bb.text.one_line(issue.title())))
         row.push(bb.output.plain(std.text.join(issue.labels(), ", ")))
         row.push(bb.output.time_cell(issue.updated_at()))

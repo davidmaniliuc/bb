@@ -66,11 +66,17 @@ priv fn description(path: str) -> Option<str> {
 
             `--paginate` follows the `next` link of each page and prints every page. Add `--slurp` to
             get them as one JSON array.
+
+            With `--hostname NAME.atlassian.net` the request goes to that Jira site, and the endpoint
+            is a path such as `rest/api/3/myself` or `rest/agile/1.0/board`.
             """),
         "auth login" => .Some("""
-            Log in to Bitbucket Cloud, through your browser or with an Atlassian API token.
+            Log in to Bitbucket Cloud and to Jira, which holds the issues.
 
-            bb asks which one you want. `--web` picks the browser without asking: agree to give bb
+            bb asks which of them you want, and takes you through each one. Atlassian gives them
+            separate tokens, so logging in to both takes two.
+
+            Bitbucket takes a login through your browser or an Atlassian API token. `--web` picks the browser without asking: agree to give bb
             access, and come back to the terminal. This login renews itself.
 
             Create a token at https://id.atlassian.com/manage-profile/security/api-tokens, choosing
@@ -90,12 +96,27 @@ priv fn description(path: str) -> Option<str> {
             The login is kept in the login keychain on macOS and in Credential Manager on Windows.
             On Linux, or with `--insecure-storage`, it goes in a file in bb's configuration folder.
 
-            For issues, log in to your Jira site as well, with `--hostname NAME.atlassian.net`. That
-            takes a token made for Jira, with the scopes `read:jira-work`, `write:jira-work` and
+            To log in to a Jira site without the questions, pass `--hostname NAME.atlassian.net`. Jira
+            takes a token of its own, with the scopes `read:jira-work`, `write:jira-work` and
             `read:jira-user`.
 
             For scripts, pass the token on standard input with `--with-token` and `--email`. Leave
             `--email` out for a repository, project or workspace access token.
+            """),
+        "issue list" => .Some("""
+            Lists the issues of a Jira project: the open ones, unless you ask for others.
+
+            `--state` only knows open and closed. `--status` takes the names of your workflow, and
+            `--jql` a query in Jira's own language, which may end in ORDER BY. Both include finished
+            issues, and both stay within the project; `bb search issues` takes them for every project.
+
+            `--search` looks for words, not for a query.
+            """),
+        "issue edit" => .Some("""
+            Changes one or more Jira issues.
+
+            `--status` moves an issue through its workflow. When there is no direct step to that
+            status, bb changes nothing and lists the ones it can go to.
             """),
         "skill install" => .Some("""
             Installs the skill that teaches AI agents to use bb.
@@ -132,8 +153,15 @@ priv fn examples(path: str) -> Vec<str> {
             "bb api repositories/{workspace}/{repo}/pullrequests --paginate --jq '.values[].title'",
             "bb api -X GET repositories/{workspace}/{repo}/pullrequests -f state=MERGED",
             "bb api repositories/{workspace}/{repo}/pullrequests/1/comments -f 'content[raw]=Looks good'",
+            "bb api --hostname acme.atlassian.net rest/api/3/myself --jq .displayName",
         ],
         "auth login" => ["bb auth login", "bb auth login --web", "bb auth login --with-token --email you@example.com < token.txt", "bb auth login --hostname acme.atlassian.net"],
+        "issue list" => [
+            "bb issue list --assignee @me --json number,title,status,priority,dueDate",
+            "bb issue list --status 'In Review,QA Failed'",
+            "bb issue list --jql 'assignee = currentUser() AND statusCategory != Done ORDER BY priority DESC, due ASC'",
+        ],
+        "issue edit" => ["bb issue edit SHOP-12 --status 'In Review'", "bb issue edit SHOP-12 --add-label bug --add-assignee @me"],
         "skill install" => ["bb skill install", "bb skill install --agent claude-code,codex --scope user"],
         _ => [],
     }

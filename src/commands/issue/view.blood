@@ -35,6 +35,9 @@ pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
         ("sub-issues-completed", if children.is_empty() { "" } else { "$done/${children.len()}" }),
         ("blocked-by", std.text.join([link.issue.key() for link in issue.blocks(true)], ", ")),
         ("blocking", std.text.join([link.issue.key() for link in issue.blocks(false)], ", ")),
+        ("status", issue.status()),
+        ("priority", issue.priority()),
+        ("due", issue.due_date()),
         ("number", issue.key()),
     ]
     for line in lines { bb.platform.print("${line.0}:\t${line.1}\n")? }
@@ -52,12 +55,14 @@ priv fn remark(comment: std.json.Value) -> bb.commands.talk.Remark {
 }
 
 priv fn show_for_people(issue: bb.jira.Issue, remarks: Vec<bb.commands.talk.Remark>, with_comments: bool) needs { bb.System } fails { bb.Stop } {
-    let status = bb.platform.styled(bb.json.text_at(issue.data, "fields.status.name"), if issue.is_closed() { "35" } else { "32" }, 1)
+    let status = bb.platform.styled(issue.status(), if issue.is_closed() { "35" } else { "32" }, 1)
     let out = "${bb.platform.styled(issue.title(), "1", 1)} ${issue.key()}\n"
     out.push("${bb.platform.styled(issue.kind(), "90", 1)} · $status • ${issue.author()} opened ${bb.text.ago(issue.created_at(), std.sys.Clock.wall())} • ${bb.text.plural(remarks.len(), "comment")}\n")
     let parent = bb.json.value_at(issue.data, "fields.parent")
     let facts = [
         ("Assignees", issue.assignee()),
+        ("Priority", issue.priority()),
+        ("Due", issue.due_date()),
         ("Labels", std.text.join(issue.labels(), ", ")),
         ("Parent", if parent is .Null { "" } else { "${bb.json.text_at(parent, "key")} ${bb.json.text_at(parent, "fields.summary")}" }),
         ("Blocked by", std.text.join(["${link.issue.key()} ${link.issue.title()}" for link in issue.blocks(true)], ", ")),

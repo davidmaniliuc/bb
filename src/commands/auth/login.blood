@@ -18,7 +18,6 @@ priv fn identify(host: str, who: bb.account.Credential) -> Identity needs { bb.S
 
 pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let host = chosen_host(call)?
-    let is_jira = host != bb.HOST
     let protocol = call.text("git-protocol") ?? "https"
     if !(protocol is "https" | "ssh") {
         fail bb.misuse("invalid argument ${bb.text.quoted(protocol)} for \"-p, --git-protocol\" flag: valid values are {ssh|https}")
@@ -27,7 +26,48 @@ pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.on("web") && call.on("with-token") { fail bb.misuse("specify only one of `--web` or `--with-token`") }
     if !prompting && !call.on("with-token") && !call.on("web") { fail bb.misuse("--web or --with-token required when not running interactively") }
     if call.on("web") && call.given("email") { fail bb.misuse("`--email` goes with an API token, not with `--web`") }
-    if call.on("web") && is_jira { fail bb.stop("bb can only log in to Jira with an API token; leave out `--web`") }
+    if call.on("web") && host != bb.HOST { fail bb.stop("bb can only log in to Jira with an API token; leave out `--web`") }
+    // Someone who names neither a host nor a way to log in gets asked for everything.
+    if !prompting || call.given("hostname") || call.on("web") || call.given("email") {
+        let _ = log_in(call, host, prompting, call.text("email") ?? "")?
+        return
+    }
+    let choice = bb.platform.choose("What would you like to log in to?", ["Bitbucket and Jira (Jira holds the issues)", "Bitbucket only", "Jira only"])?
+    if choice != 2 { check_no_env_token(bb.HOST, "have bb store credentials instead")? }
+    if choice != 1 { check_no_env_token("Jira", "have bb store credentials instead")? }
+    let email = ""
+    if choice != 2 {
+        if choice == 0 { heading("Step 1 of 2: Bitbucket") }
+        email = log_in(call, host, true, "")?
+    }
+    if choice != 1 {
+        if choice == 0 { heading("Step 2 of 2: Jira. Atlassian gives each product a token of its own") }
+        let _ = log_in(call, ask_site()?, true, email)?
+    }
+}
+
+priv fn heading(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } { std.sys.Stdio.eprintln("\n${bb.platform.styled(text, "1", 2)}") }
+
+/// Asks for a Jira site until there is one at that address.
+priv fn ask_site() -> str needs { bb.System } fails { bb.Stop } {
+    while true {
+        let typed = bb.platform.ask("Your Jira site, such as acme.atlassian.net:", "")?
+        if typed.is_empty() { continue }
+        let .Some(host) = bb.jira.site_named(typed) else {
+            bb.platform.warn("${bb.text.quoted(typed)} isn't a Jira Cloud address")
+            continue
+        }
+        if bb.jira.exists(host)? { return host }
+        bb.platform.warn("there is no Jira site at $host; copy the address from your browser")
+    }
+    ""
+}
+
+/// Logs in to one host, and returns the email that its token belongs to, if it has one.
+/// `email` is the one to propose.
+priv fn log_in(call: bb.cli.Call, host: str, prompting: bool, email: str) -> str needs { bb.System } fails { bb.Stop } {
+    let is_jira = host != bb.HOST
+    let protocol = call.text("git-protocol") ?? "https"
     check_no_env_token(host, "have bb store credentials instead")?
     let app = bb.api.login_app()?
     if call.on("web") && app.is_none() { fail bb.stop("this bb has no app registered with Bitbucket, so it can't log in through the browser.\nInstead, run `bb auth login` and paste an API token.") }
@@ -40,20 +80,36 @@ pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     // What to store. For a browser login that is more than the token requests carry.
     let secret = ""
     let who = bb.account.Credential { token: "", email: "", source: "" }
+    let identity = Identity { user: "", scopes: "" }
     if uses_browser && app is .Some(app) {
         let grant = bb.api.log_in_with_browser(app)?
         secret = grant.packed()
         who.token = grant.access.clone()
         account.browser = true
+        identity = check_token(host, who)?
     } else {
-        let given = read_token(call, prompting, is_jira)?
-        secret = given.token.clone()
-        who = given
+        if prompting { explain_token(is_jira)? }
+        let proposed = email.clone()
+        while true {
+            who = if prompting { ask_token(call, proposed)? } else { piped_token(is_jira, email)? }
+            match (try check_token(host, who)) {
+                .Ok(found) => {
+                    identity = found.clone()
+                    break
+                },
+                .Err(problem) => {
+                    if !prompting { fail problem.clone() }
+                    bb.platform.warn(problem.message)
+                    if !bb.platform.confirm("Try again?", true)? { fail bb.silent(problem.code) }
+                    proposed = who.email.clone()
+                },
+            }
+        }
+        secret = who.token.clone()
     }
-    let identity = identify(host, who) catch { bb.Stop { message, code, .. } => fail bb.Stop { code, message: "error validating token: $message" } }
     if is_jira { account.cloud_id = bb.jira.connect(host, who)?.cloud_id.clone() }
     account.access_token = who.email.is_empty()
-    account.name = if !who.email.is_empty() { who.email.clone() } else if identity.user.is_empty() { account.git_user() } else { identity.user }
+    account.name = if !who.email.is_empty() { who.email.clone() } else if identity.user.is_empty() { account.git_user() } else { identity.user.clone() }
     if call.on("insecure-storage") || bb.secrets.store_name().is_none() {
         account.token = secret
     } else {
@@ -64,29 +120,43 @@ pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     bb.account.save_accounts(stored)?
     if !prompting {
         if uses_browser { bb.platform.done("Logged in as ${bb.platform.styled(account.name, "1", 2)}") }
-        return
+        return who.email.clone()
     }
     if !is_jira && protocol == "https" && bb.platform.confirm("Authenticate Git with your Bitbucket credentials?", true)? {
         configure_git()?
         bb.platform.done("Configured git to use bb's credentials")
     }
-    bb.platform.done("Logged in as ${bb.platform.styled(account.name, "1", 2)}")
+    bb.platform.done("Logged in to $host as ${bb.platform.styled(account.name, "1", 2)}")
+    if is_jira { bb.jira.offer_project(bb.jira.site_at(host)?)? }
+    who.email.clone()
 }
 
-/// The token a person pastes, or a script sends on standard input.
-priv fn read_token(call: bb.cli.Call, prompting: bool, is_jira: bool) -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
-    let email = call.text("email") ?? ""
-    if is_jira && email.is_empty() && !prompting { fail bb.misuse("--email required for a Jira site") }
-    let token = if prompting {
-        let (product, scopes, more) = if is_jira { ("Jira", bb.cli.JIRA_SCOPES, "") } else { ("Bitbucket", bb.cli.TOKEN_SCOPES, bb.cli.MORE_SCOPES) }
-        if !more.is_empty() { more = "\nTo create, edit and delete repositories, and to set pipeline secrets and variables, add:\n  ${std.text.join(bb.text.comma_list(more), "\n  ")}\n" }
-        std.sys.Stdio.eprintln("\nCreate a token at ${bb.cli.TOKEN_PAGE}\nChoose \"Create API token with scopes\", then $product, then these scopes:\n  ${std.text.join(bb.text.comma_list(scopes), "\n  ")}\n$more")
-        if email.is_empty() { email = bb.platform.ask("Atlassian account email:", "")? }
-        if email.is_empty() { fail bb.stop("an API token needs its account's email") }
-        bb.platform.ask_secret("Paste your API token:")?
-    } else {
-        std.text.from_utf8_lossy(bb.platform.read_stdin()?.view_of()).trim()
+priv fn check_token(host: str, who: bb.account.Credential) -> Identity needs { bb.System } fails { bb.Stop } {
+    identify(host, who) catch { bb.Stop { message, code, .. } => fail bb.Stop { code, message: "error validating token: $message" } }
+}
+
+/// Says how to make the token, and opens the page for it.
+priv fn explain_token(is_jira: bool) needs { bb.System } fails { bb.Stop } {
+    let (product, scopes) = if is_jira { ("Jira", bb.cli.JIRA_SCOPES) } else { ("Bitbucket", bb.cli.TOKEN_SCOPES) }
+    let more = if is_jira { "" } else { "\nTo create, edit and delete repositories, and to set pipeline secrets and variables, add:\n  ${std.text.join(bb.text.comma_list(bb.cli.MORE_SCOPES), "\n  ")}\n" }
+    std.sys.Stdio.eprintln("\nCreate a token at ${bb.cli.TOKEN_PAGE}\nChoose \"Create API token with scopes\", then $product, then these scopes:\n  ${std.text.join(bb.text.comma_list(scopes), "\n  ")}\n$more")
+    if bb.platform.confirm("Open that page in your browser?", true)? {
+        bb.platform.open_browser(bb.cli.TOKEN_PAGE) catch { bb.Stop { message, .. } => bb.platform.warn(message) }
     }
+}
+
+priv fn ask_token(call: bb.cli.Call, proposed: str) -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
+    let email = call.text("email") ?? bb.platform.ask("Atlassian account email:", proposed)?
+    if email.is_empty() { fail bb.stop("an API token needs its account's email") }
+    let token = bb.platform.ask_secret("Paste your API token:")?
     if token.is_empty() { fail bb.stop("no token was given") }
     bb.account.Credential { token, email, source: "" }
+}
+
+/// The token a script sends on standard input.
+priv fn piped_token(is_jira: bool, email: str) -> bb.account.Credential needs { bb.System } fails { bb.Stop } {
+    if is_jira && email.is_empty() { fail bb.misuse("--email required for a Jira site") }
+    let token = std.text.from_utf8_lossy(bb.platform.read_stdin()?.view_of()).trim()
+    if token.is_empty() { fail bb.stop("no token was given") }
+    bb.account.Credential { token, email: email.clone(), source: "" }
 }

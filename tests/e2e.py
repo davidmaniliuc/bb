@@ -65,6 +65,8 @@ class Bitbucket(http.server.BaseHTTPRequestHandler):
             "method": self.command, "path": path, "query": parse_qs(url.query, keep_blank_values=True),
             "auth": self.headers.get("Authorization"), "headers": dict(self.headers), "body": body.decode(),
         })
+        if path == "/jira/_edge/tenant_info" and self.headers.get("Authorization") is None:
+            return self.reply(200, self.server.answers.get(("GET", path), {"cloudId": GATEWAY.rsplit("/", 1)[1]})) if self.server.site else self.reply(404, None)
         basic = "Basic " + base64.b64encode(f"{EMAIL}:{TOKEN}".encode()).decode()
         app = "Basic " + base64.b64encode(f"{APP['key']}:{APP['secret']}".encode()).decode()
         good = [app] if path.startswith("/site/") else [basic, f"Bearer {TOKEN}", *self.server.access]
@@ -106,6 +108,7 @@ class Case(unittest.TestCase):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bitbucket)
         self.server.seen = []
         self.server.access = []
+        self.server.site = True
         self.server.answers = {("GET", "/user"): {"username": "ana", "nickname": "Ana", "display_name": "Ana Pop"}}
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -263,36 +266,65 @@ class Auth(Case):
             self.assertEqual(self.grants, 2)
             self.bb("auth", "logout")
 
+    def talk(self, typed, *args):
+        """Runs bb on a terminal, answering its questions with the lines of `typed`."""
+        import pty
+        terminal, inside = pty.openpty()
+        own = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
+        running = subprocess.Popen([sys.executable, "-c", own, BB, *args], env={**self.env, "NO_COLOR": "1"}, cwd=self.repo,
+                                   stdin=inside, stdout=inside, stderr=inside, start_new_session=True)
+        os.close(inside)
+        # Each line is typed only once bb asks for it, because the hidden prompt drops what came before.
+        shown = b""
+        for line in typed.splitlines():
+            asked = shown.count(b"? ")
+            while shown.count(b"? ") == asked or not re.search(rb"[):] $", shown):
+                try:
+                    shown += os.read(terminal, 4096)
+                except OSError:
+                    self.fail(f"bb ended before {line!r} was typed:\n{shown.decode()}")
+            os.write(terminal, line.encode() + b"\n")
+        try:
+            while more := os.read(terminal, 4096):
+                shown += more
+        except OSError:
+            pass
+        os.close(terminal)
+        self.assertEqual(running.wait(60), 0, shown.decode())
+        self.assertNotIn(TOKEN, shown.decode())
+        return shown.decode()
+
     @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
     def test_person_chooses_how_to_log_in(self):
-        import pty
-        for with_app, typed in ((True, "1\n1\ny\n"), (True, f"2\n1\n{EMAIL}\n{TOKEN}\nn\n"), (False, f"1\n{EMAIL}\n{TOKEN}\nn\n")):
+        for with_app, typed in ((True, "2\n1\n1\ny\n"), (True, f"2\n2\n1\nn\n{EMAIL}\n{TOKEN}\nn\n"), (False, f"2\n1\nn\n{EMAIL}\n{TOKEN}\nn\n")):
             self.browse_as()
             if not with_app:
                 (self.home / "config/oauth-app.json").unlink()
-            terminal, inside = pty.openpty()
-            own = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execv(sys.argv[1], sys.argv[1:])"
-            running = subprocess.Popen([sys.executable, "-c", own, BB, "auth", "login"], env={**self.env, "NO_COLOR": "1"}, cwd=self.repo,
-                                       stdin=inside, stdout=inside, stderr=inside, start_new_session=True)
-            os.close(inside)
-            # Each line is typed only once bb asks for it, because the hidden prompt drops what came before.
-            shown = b""
-            for line in typed.splitlines():
-                asked = shown.count(b"? ")
-                while shown.count(b"? ") == asked or not re.search(rb"[):] $", shown):
-                    shown += os.read(terminal, 4096)
-                os.write(terminal, line.encode() + b"\n")
-            try:
-                while more := os.read(terminal, 4096):
-                    shown += more
-            except OSError:
-                pass
-            os.close(terminal)
-            self.assertEqual(running.wait(60), 0, shown.decode())
-            self.assertIn("Logged in as " + ("ana" if typed.startswith("1\n1") else EMAIL), shown.decode())
-            self.assertEqual("web browser" in shown.decode(), with_app)
-            self.assertNotIn(TOKEN, shown.decode())
+            shown = self.talk(typed, "auth", "login")
+            self.assertIn("Logged in to bitbucket.org as " + ("ana" if typed.startswith("2\n1\n1") else EMAIL), shown)
+            self.assertEqual("web browser" in shown, with_app)
+            self.assertNotIn("Your Jira site", shown)
             self.bb("auth", "logout")
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_one_login_covers_jira(self):
+        self.git_repo()
+        opened = self.home / "opened"
+        browser = self.home / "browser.py"
+        browser.write_text(f"import sys; open({str(opened)!r}, 'a').write(sys.argv[1])")
+        self.env["BB_BROWSER"] = f"{sys.executable} {browser}"
+        self.server.answers["GET", "/jira/rest/api/2/myself"] = {"accountId": "a1", "displayName": "Ana Pop"}
+        self.server.answers["GET", "/jira/rest/api/2/project/search"] = {"values": [{"key": "WEB", "name": "Web"}, {"key": "SHOP", "name": "Shop"}]}
+        # The first Jira token is wrong, and the email is only typed once.
+        shown = self.talk(f"1\n1\ny\n{EMAIL}\n{TOKEN}\nn\nevil.example\nhttps://acme.atlassian.net/jira\nn\n\nwrong\ny\n\n{TOKEN}\ny\n2\n", "auth", "login")
+        for text in ("Step 1 of 2", "Logged in to bitbucket.org", "Step 2 of 2", "isn't a Jira Cloud address", "read:jira-work", "error validating token", f"Logged in to acme.atlassian.net as {EMAIL}", "Saved SHOP"):
+            self.assertIn(text, shown)
+        self.assertEqual(opened.read_text(), "https://id.atlassian.com/manage-profile/security/api-tokens")
+        hosts = json.loads(self.bb("auth", "status", "--json", "hosts").stdout)["hosts"]
+        self.assertEqual({host: found[0]["state"] for host, found in hosts.items()}, {"bitbucket.org": "success", "acme.atlassian.net": "success"})
+        self.assertNotIn(TOKEN, self.arguments.read_text())
+        # Jira alone, later. The repository has its project by now, so bb doesn't ask.
+        self.assertNotIn("Choose the Jira project", self.talk(f"3\nacme\nn\n{EMAIL}\n{TOKEN}\n", "auth", "login"))
 
     def test_browser_login_that_ended(self):
         self.browse_as()
@@ -1111,6 +1143,7 @@ def issue(number=12, status="new", **fields):
     return {"id": str(number), "key": f"SHOP-{number}", "fields": {
         "summary": "Cart: it's broken!", "description": "Steps\n# one", "status": {"name": names[status], "statusCategory": {"key": status}},
         "reporter": person("Ana Pop", "a1"), "assignee": person("Bo Li", "b1"), "labels": ["bug", "ui"], "resolution": None, "resolutiondate": None,
+        "priority": {"name": "High"}, "duedate": "2026-12-31",
         "created": "2026-03-10T14:00:00.000+0200", "updated": "2026-03-11T12:00:00.000+0000", "fixVersions": [{"name": "1.0"}],
         "issuetype": {"id": "3", "name": "Task", "hierarchyLevel": 0}, "parent": {"key": "SHOP-1", "fields": {"summary": "Epic", "status": {"statusCategory": {"key": "new"}}}},
         "issuelinks": [{"id": "77", "type": {"name": "Blocks"}, "inwardIssue": {"key": "SHOP-3", "fields": {"summary": "First", "status": {"statusCategory": {"key": "done"}}}}}],
@@ -1158,6 +1191,46 @@ class Issues(Jira):
                          'AND issuetype = "Bug" AND text ~ "say \\"hi\\"" ORDER BY created DESC')
         self.assertIn("could be any of 2 people", self.bb("issue", "list", "-a", "bo", code=1).stderr)
 
+    def test_statuses_and_queries(self):
+        self.jira("POST", "search/jql", {"issues": [issue(), issue(13, priority=None, duedate=None)]})
+        for command in (("issue", "list"), ("search", "issues", "cart")):
+            got = json.loads(self.bb(*command, "--json", "status,priority,dueDate").stdout)
+            self.assertEqual(got, [{"dueDate": "2026-12-31", "priority": "High", "status": "To Do"}, {"dueDate": None, "priority": None, "status": "To Do"}])
+        self.bb("issue", "list", "--status", "In Review,QA Failed")
+        self.assertEqual(self.body()["jql"], 'project = "SHOP" AND status IN ("In Review", "QA Failed") ORDER BY created DESC')
+        self.bb("issue", "list", "--jql", "a = 1 OR b = 2 order by due ASC", "--state", "open")
+        self.assertEqual(self.body()["jql"], 'project = "SHOP" AND statusCategory != Done AND (a = 1 OR b = 2) order by due ASC')
+        self.bb("search", "issues", "--jql", "assignee = currentUser() ORDER BY priority DESC")
+        self.assertEqual(self.body()["jql"], "(assignee = currentUser()) ORDER BY priority DESC")
+        self.bb("search", "issues", "--status", "Done", "--sort", "updated")
+        self.assertEqual(self.body()["jql"], 'status IN ("Done") ORDER BY updated DESC')
+        self.jira("POST", "search/jql", {"issues": []})
+        self.assertIn("a query goes in `--jql`", self.bb("issue", "list", "-S", 'status = "QA Failed"').stderr)
+
+    def test_move_to_a_status(self):
+        self.jira("GET", "issue/SHOP-12/transitions", {"transitions": [way(1, "In Review", "indeterminate"), way(2, "Done", "done")]})
+        self.bb("issue", "edit", "12", "--status", "in review", "-t", "T")
+        self.assertEqual((self.sent("PUT", "issue/SHOP-12"), self.body()), ([{"fields": {"summary": "T"}}], {"transition": {"id": "1"}}))
+        self.bb("issue", "edit", "12", "--status", "to do")
+        seen = len(self.server.seen)
+        self.assertIn('can\'t go from "To Do" to "QA"; its workflow allows: In Review, Done', self.bb("issue", "edit", "12", "--status", "QA", "-t", "U", code=1).stderr)
+        self.assertEqual({s["method"] for s in self.server.seen[seen:]}, {"GET"})
+
+    def test_api(self):
+        site = ("--hostname", "acme.atlassian.net")
+        self.assertEqual(self.bb("api", *site, "rest/api/2/myself", "--jq", ".displayName").stdout, "Ana Pop\n")
+        self.bb("api", *site, "https://acme.atlassian.net/rest/api/2/search/jql", "-f", "jql=x = 1")
+        self.assertEqual(self.body(), {"jql": "x = 1"})
+        self.jira("GET", "issue/SHOP-9", (404, {"errorMessages": ["Issue does not exist."], "errors": {}}))
+        self.assertIn("bb: Issue does not exist. (HTTP 404)", self.bb("api", *site, "rest/api/2/issue/SHOP-9", code=1).stderr)
+        seen = len(self.server.seen)
+        for path in ("user", "https://evil.example/rest/api/2/myself", "https://acme.atlassian.net.evil.example/rest/x", "rest/../../other/rest/x", "rest/%2E%2e/x", "rest/..%2fx"):
+            self.bb("api", *site, path, code=1)
+        self.bb("api", "--hostname", "evil.example", "rest/api/2/myself", code=1)
+        self.assertIn("`nextPageToken`", self.bb("api", *site, "rest/api/2/label", "--paginate", code=1).stderr)
+        # Only bb's own check of the token went out.
+        self.assertEqual({s["path"] for s in self.server.seen[seen:]}, {f"{JIRA}/myself"})
+
     def test_list_reads_every_page(self):
         def page(seen):
             return {"issues": [issue(2)]} if "nextPageToken" in json.loads(seen["body"]) else {"issues": [issue(1)], "nextPageToken": "n"}
@@ -1178,6 +1251,7 @@ class Issues(Jira):
         shown = self.bb("issue", "view", "12").stdout
         self.assertEqual(shown, "title:\tCart: it's broken!\nstate:\tOPEN\nauthor:\tAna Pop\nlabels:\tbug, ui\ncomments:\t2\nassignees:\tBo Li\nprojects:\t\n"
                          "milestone:\t1.0\nissue-type:\tTask\nparent:\tSHOP-1\nsub-issues:\tSHOP-12\nsub-issues-completed:\t0/1\nblocked-by:\tSHOP-3\nblocking:\t\n"
+                         "status:\tTo Do\npriority:\tHigh\ndue:\t2026-12-31\n"
                          "number:\tSHOP-12\n--\nSteps\n# one\n")
         for name in ("#12", "shop-12", "https://acme.atlassian.net/browse/SHOP-12"):
             self.assertEqual(self.bb("issue", "view", name).stdout, shown, name)

@@ -40,10 +40,33 @@ pub fn site() -> Site needs { bb.System } fails { bb.Stop } {
         fail bb.Stop { code: bb.EXIT_AUTH, message: "Bitbucket keeps its issues in Jira. Log in to your site first:  bb auth login --hostname NAME.atlassian.net" }
     }
     if !is_site(host) { fail bb.stop("BB_JIRA_SITE is a Jira site's address, such as acme.atlassian.net, not ${bb.text.quoted(host)}") }
+    site_at(host)?
+}
+
+/// The Jira site `host`, with the login for it.
+pub fn site_at(host: str) -> Site needs { bb.System } fails { bb.Stop } {
+    let stored = bb.account.load_accounts()?
     let who = credential(host)?
     if who.source == "BB_JIRA_TOKEN" { return connect(host, who)? }
     let account = stored.active(host)
-    Site { host, cloud_id: if account is .Some(a) { a.cloud_id.clone() } else { "" }, who }
+    Site { host: host.clone(), cloud_id: if account is .Some(a) { a.cloud_id.clone() } else { "" }, who }
+}
+
+/// The address of the site a person means by `acme`, `acme.atlassian.net` or a link to it.
+pub fn site_named(text: str) -> Option<str> {
+    let word = text.trim().lower()
+    let (_, after) = bb.text.cut(word, "://")
+    let host = bb.text.cut(after ?? word, "/").0
+    if !host.contains(".") { host.push(".atlassian.net") }
+    if is_site(host) { .Some(host) } else { .None }
+}
+
+/// Whether there is a site at `host`. Anyone may ask that, so no credential is sent.
+pub fn exists(host: str) -> bool needs { bb.System } fails { bb.Stop } {
+    let nobody = bb.account.Credential { token: "", email: "", source: "" }
+    let site = Site { host: host.clone(), cloud_id: "", who: nobody.clone() }
+    let answer = bb.api.send(bb.api.Request { url: "${site.origin()?}/_edge/tenant_info" }, nobody)?
+    is_cloud_id(bb.json.text_at(answer.json(), "cloudId"))
 }
 
 /// Finds which way `who` reaches `host`. A token with scopes works only through Atlassian's
@@ -72,11 +95,28 @@ priv fn Site.origin(s: Site) -> str needs { std.sys.Env } fails { bb.Stop } {
     bb.api.base()?.replace("/2.0", "/jira")
 }
 
-pub fn Site.url(s: Site, path: str) -> str needs { std.sys.Env } fails { bb.Stop } {
-    if s.cloud_id.is_empty() { return "${s.origin()?}/rest/api/2/$path" }
+/// Where the site's APIs are, for its token.
+priv fn Site.root(s: Site) -> str needs { std.sys.Env } fails { bb.Stop } {
+    if s.cloud_id.is_empty() { return s.origin()? }
     let gateway = if std.sys.Env.var_non_empty("BB_API_URL").is_none() { "https://api.atlassian.com" } else { s.origin()? }
     if !is_cloud_id(s.cloud_id) { fail bb.stop("the accounts file holds a bad ID for ${s.host}; log in again") }
-    "$gateway/ex/jira/${s.cloud_id}/rest/api/2/$path"
+    "$gateway/ex/jira/${s.cloud_id}"
+}
+
+pub fn Site.url(s: Site, path: str) -> str needs { std.sys.Env } fails { bb.Stop } { "${s.root()?}/rest/api/2/$path" }
+
+/// The full address of `path`, for `bb api`: `rest/api/3/myself`, or a link to it on the site.
+/// Anything outside the site's APIs is refused, because the request carries the user's token.
+pub fn Site.any_url(s: Site, path: str) -> str needs { std.sys.Env } fails { bb.Stop } {
+    let own = "https://${s.host}/"
+    let rest = if path.starts_with(own) { path[own.len()..].clone() } else if path.starts_with("/") { path[1..].clone() } else { path.clone() }
+    let place = bb.text.cut(rest, "?").0
+    if !place.starts_with("rest/") { fail bb.stop("Jira's endpoints start with rest/, such as rest/api/3/myself, not ${bb.text.quoted(path)}") }
+    // curl resolves these, which could lead to another site behind the same gateway.
+    for part in place.lower().replace("%2e", ".").replace("%2f", "/").replace("\\", "/").split("/") {
+        if part is "." | ".." { fail bb.stop("an endpoint can't contain ${bb.text.quoted(part)}") }
+    }
+    "${s.root()?}/$rest"
 }
 
 pub fn Site.send(s: Site, method: str, path: str, body: Option<std.json.Value>) -> bb.api.Response needs { bb.System } fails { bb.Stop } {
@@ -94,7 +134,7 @@ pub fn Site.call(s: Site, method: str, path: str, body: Option<std.json.Value>) 
 }
 
 /// What Jira said went wrong: general messages, then one per field.
-priv fn error_text(answer: bb.api.Response) -> str {
+pub fn error_text(answer: bb.api.Response) -> str {
     let body = answer.json()
     let said = [bb.json.text_of(m) for m in bb.json.list_at(body, "errorMessages")]
     if bb.json.value_at(body, "errors") is .Object { keys, values } {

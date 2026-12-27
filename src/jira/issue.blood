@@ -1,7 +1,7 @@
 namespace bb.jira
 
 /// What bb asks Jira for about every issue. Comments are read apart.
-const FIELDS: str = "summary,description,status,resolution,resolutiondate,reporter,assignee,labels,created,updated,issuetype,fixVersions,parent,issuelinks"
+const FIELDS: str = "summary,description,status,resolution,resolutiondate,reporter,assignee,labels,created,updated,issuetype,fixVersions,parent,issuelinks,priority,duedate"
 
 pub struct Issue {
     site: Site
@@ -21,6 +21,14 @@ pub fn Issue.web_url(i: Issue) -> str { "https://${i.site.host}/browse/${i.key()
 pub fn Issue.is_closed(i: Issue) -> bool { bb.json.text_at(i.data, "fields.status.statusCategory.key") == "done" }
 
 pub fn Issue.state(i: Issue) -> str { if i.is_closed() { "CLOSED" } else { "OPEN" } }
+
+/// Its column in the project's workflow, such as `In Review`.
+pub fn Issue.status(i: Issue) -> str { bb.json.text_at(i.data, "fields.status.name") }
+
+pub fn Issue.priority(i: Issue) -> str { bb.json.text_at(i.data, "fields.priority.name") }
+
+/// `2026-12-31`, or nothing.
+pub fn Issue.due_date(i: Issue) -> str { bb.json.text_at(i.data, "fields.duedate") }
 
 pub fn Issue.kind(i: Issue) -> str { bb.json.text_at(i.data, "fields.issuetype.name") }
 
@@ -127,6 +135,17 @@ pub fn Issue.reopen(i: Issue) needs { bb.System } fails { bb.Stop } {
     i.follow(ways[0], .None)?
 }
 
+/// The step that leads to the status called `name`, or `.None` when it is there already.
+pub fn Issue.way_to(i: Issue, name: str) -> Option<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    if i.status().lower() == name.lower() { return .None }
+    let ways = i.transitions(["new", "indeterminate", "done"])?
+    for way in ways {
+        if bb.json.text_at(way, "to.name").lower() == name.lower() { return .Some(way.clone()) }
+    }
+    let open = std.text.join([bb.json.text_at(w, "to.name") for w in ways], ", ")
+    fail bb.stop("${i.key()} can't go from ${bb.text.quoted(i.status())} to ${bb.text.quoted(name)}; its workflow allows: ${if open.is_empty() { "nothing" } else { open }}")
+}
+
 /// The steps its workflow allows now to statuses of these categories, in the categories' order.
 priv fn Issue.transitions(i: Issue, categories: Vec<str>) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
     let all = bb.json.list_at(i.site.call("GET", "${i.path()}/transitions?expand=transitions.fields", .None)?, "transitions")
@@ -148,7 +167,7 @@ priv fn resolution_for(way: std.json.Value, reason: str) -> Option<str> {
     .None
 }
 
-priv fn Issue.follow(i: Issue, way: std.json.Value, resolution: Option<str>) needs { bb.System } fails { bb.Stop } {
+pub fn Issue.follow(i: Issue, way: std.json.Value, resolution: Option<str>) needs { bb.System } fails { bb.Stop } {
     let request: Vec<(str, std.json.Value)> = [("transition", bb.json.object([("id", bb.json.string(bb.json.text_at(way, "id")))]))]
     if resolution is .Some(name) {
         request.push(("fields", bb.json.object([("resolution", bb.json.object([("name", bb.json.string(name))]))])))

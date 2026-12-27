@@ -19,6 +19,21 @@ test "only Jira Cloud addresses count as sites" {
     }
 }
 
+test "a site can be named in several ways" {
+    for text in ["acme", " Acme.atlassian.net ", "https://acme.atlassian.net/jira/software/projects/SHOP/boards/1"] {
+        assert site_named(text) == .Some("acme.atlassian.net")
+    }
+    for text in ["", "acme.example", "https://evil.example/acme.atlassian.net", "a b"] { assert site_named(text) == .None }
+}
+
+test "a query's order is told from its condition" {
+    assert split_order("status = Done order by priority DESC") == ("status = Done", "order by priority DESC")
+    assert split_order("ORDER BY due") == ("", "ORDER BY due")
+    assert split_order("summary ~ \"é order by x\"") == ("summary ~ \"é order by x\"", "")
+    assert split_order("reorder by x") == ("reorder by x", "")
+    assert split_order("") == ("", "")
+}
+
 test "Jira's times read like the others" {
     assert read_time("2026-03-10T14:00:00.000+0200") == "2026-03-10T14:00:00.000+02:00"
     assert read_time("") == ""

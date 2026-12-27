@@ -59,10 +59,23 @@ To fix a failing build: `bb pr checks`, then `bb run view NUMBER --log-failed`.
 They live in Jira, so names are keys such as `SHOP-12` and `--repo` takes a project's key, not a repository.
 
 ```sh
-bb issue list --assignee @me
+bb issue list --assignee @me --json id,title,status,priority,dueDate
+bb issue list --status "In Review,QA Failed"
+bb search issues --jql "assignee = currentUser() AND statusCategory != Done ORDER BY priority DESC, due ASC"
+bb issue edit SHOP-12 --status "In Review"
 bb issue view SHOP-12 --comments
 bb issue create --repo SHOP --title "Cart total is wrong" --body "Steps to repeat it" --type Bug
 bb issue close SHOP-12 --comment "Fixed in #12"
+```
+
+`state` is only OPEN or CLOSED. The column of the workflow is `status`, and its names differ between projects.
+`--search` looks for words; a JQL query goes in `--jql`. `bb issue list` stays within one project and `bb search issues` covers all of them.
+Moving an issue changes it for the whole team, so do it only when asked.
+
+For the rest of Jira, such as sprints and custom fields, use its API. `bb auth status` shows the site's address:
+
+```sh
+bb api --hostname NAME.atlassian.net "rest/api/3/issue/SHOP-12?fields=*all"
 ```
 
 ## Search

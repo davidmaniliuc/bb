@@ -66,6 +66,11 @@ Version 2, because it takes plain text and version 3 only takes Atlassian's docu
 - Closing an issue means following its workflow, so `Issue.close` picks among the steps the workflow offers.
 - Still to confirm against a real site: both kinds of token, and the direction of `Blocks` links.
 
+## Logging in
+
+`bb auth login` asks for Bitbucket, Jira or both. An Atlassian token with scopes belongs to one product, so both take two tokens.
+`https://NAME.atlassian.net/_edge/tenant_info` answers without a login and says whether a Jira site exists.
+
 ## Updates and the skill
 
 - `bb update` isn't in gh. It downloads the newest release's own `install.sh` or `install.ps1` and runs it on the folder bb is in, so there is one way to install.
@@ -88,7 +93,7 @@ Version 2, because it takes plain text and version 3 only takes Atlassian's docu
 | `search` | Code, pull requests and repositories of the user's workspaces; issues in Jira. Commits can't be searched |
 | `status` | Jira issues assigned to the user, their open pull requests, and those they are asked to review. No mentions or activity feed |
 | `ssh-key`, `gpg-key` | User keys |
-| `issue` | Jira. `bb auth login --hostname NAME.atlassian.net` logs in, `--repo` takes a project key, and `git config bb.jira-project KEY` sets one for a repository |
+| `issue` | Jira. `bb auth login --hostname NAME.atlassian.net` logs in, `--repo` takes a project key, and `git config bb.jira-project KEY` sets one for a repository. Beyond gh: `--status`, `--jql`, and the fields `status`, `priority` and `dueDate`, because gh's open and closed hide the workflow |
 | `label` | Jira labels, which are plain words. Only `list` has an equivalent |
 | `project` | No equivalent |
 | `codespace`, `copilot`, `agent-task`, `discussion`, `attestation` | No equivalent |

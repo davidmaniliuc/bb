@@ -52,11 +52,16 @@ priv fn Issue.field(i: Issue, name: str) -> std.json.Value needs { bb.System } f
         },
         "state" => bb.json.string(i.state()),
         "stateReason" => bb.json.string(i.reason()),
+        "status" => bb.json.string(i.status()),
+        "priority" => text_or_null(i.priority()),
+        "dueDate" => text_or_null(i.due_date()),
         "title" => bb.json.string(i.title()),
         "url" => bb.json.string(i.web_url()),
         _ => bb.json.array([]),
     }
 }
+
+priv fn text_or_null(text: str) -> std.json.Value { if text.is_empty() { .Null } else { bb.json.string(text) } }
 
 pub fn closed_among(issues: Vec<Issue>) -> u64 {
     let done: u64 = 0

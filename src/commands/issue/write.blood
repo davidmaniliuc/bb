@@ -69,6 +69,8 @@ pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     for label in call.list("remove-label") { labels.push(bb.json.object([("remove", bb.json.string(label))])) }
     for text in call.args {
         let issue = site.load(project.issue_key(text)?)?
+        // Looked up first, so that a status out of reach changes nothing.
+        let way: Option<std.json.Value> = if call.text("status") is .Some(name) { issue.way_to(name)? } else { .None }
         let own = fields.clone()
         if added.is_empty() && removed.contains(bb.json.text_at(issue.data, "fields.assignee.accountId")) { own.push(("assignee", .Null)) }
         let request: Vec<(str, std.json.Value)> = []
@@ -81,6 +83,7 @@ pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         for other in call.list("remove-blocking") { unlink(issue, project.issue_key(other)?, false)? }
         for other in call.list("add-sub-issue") { set_parent(site, project.issue_key(other)?, bb.json.object([("key", bb.json.string(issue.key()))]))? }
         for other in call.list("remove-sub-issue") { set_parent(site, project.issue_key(other)?, .Null)? }
+        if way is .Some(step) { issue.follow(step, .None)? }
         bb.platform.print("${issue.web_url()}\n")?
     }
 }
