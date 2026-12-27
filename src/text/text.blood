@@ -80,3 +80,19 @@ pub fn tame_json(json: str) -> str {
     out.push(json[kept..])
     out
 }
+
+/// `1536` as `1.50 KiB`.
+pub fn file_size(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let unit: u64 = 1024
+    let name = "KiB"
+    for next in ["MiB", "GiB"] {
+        if bytes / unit >= 1024 {
+            unit = unit * 1024
+            name = next.clone()
+        }
+    }
+    let hundredths = bytes * 100 / unit
+    let rest = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest $name"
+}

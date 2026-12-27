@@ -1,0 +1,60 @@
+namespace bb.repo
+
+/// Everything about `repo`.
+pub fn details(repo: Repo) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    bb.api.call("GET", repo.api_path(), .None)?
+}
+
+/// The repository `data` describes, spelled as Bitbucket does.
+pub fn repo_in(data: std.json.Value) -> Option<Repo> {
+    let (workspace, slug) = bb.text.cut(bb.json.text_at(data, "full_name"), "/")
+    match slug {
+        .Some(slug) => .Some(Repo { workspace, slug }),
+        .None => .None,
+    }
+}
+
+pub fn is_private(data: std.json.Value) -> bool { bb.json.text_at(data, "is_private") == "true" }
+
+/// The repository `text` names. A bare name is one in the user's own workspace.
+pub fn named(text: str) -> Repo needs { bb.System } fails { bb.Stop } {
+    if text.contains("/") || text.contains(":") { return parse_repo(text)? }
+    Repo { workspace: own_workspace()?, slug: text.clone() }
+}
+
+/// The repository in the command's first argument, or this folder's.
+pub fn chosen(call: bb.cli.Call) -> Repo needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() { base_repo(call)? } else { named(call.args[0])? }
+}
+
+/// The workspace to use when none is named: BB_WORKSPACE, or the only one the user is in.
+pub fn own_workspace() -> str needs { bb.System } fails { bb.Stop } {
+    if std.sys.Env.var_non_empty("BB_WORKSPACE") is .Some(name) { return name }
+    let all = [bb.json.text_at(entry, "workspace.slug") for entry in bb.api.pages("user/workspaces?pagelen=100", 1000)?.items]
+    if all.len() == 1 { return all[0].clone() }
+    if all.is_empty() { fail bb.stop("you aren't in any Bitbucket workspace") }
+    fail bb.stop("you are in several workspaces (${std.text.join(all, ", ")}); name one, as in WORKSPACE/REPO, or set BB_WORKSPACE")
+}
+
+/// The commit `ref` points to: a branch, a tag or a commit, or the main branch when empty.
+pub fn resolve_ref(repo: Repo, ref: str) -> str needs { bb.System } fails { bb.Stop } {
+    let name = if ref.is_empty() { bb.json.text_at(details(repo)?, "mainbranch.name") } else { ref.clone() }
+    if name.is_empty() { fail bb.stop("${repo.full_name()} is empty") }
+    for kind in ["branches", "tags"] {
+        let path = "${repo.api_path()}/refs/$kind/${bb.api.escaped(name)}"
+        let found = bb.api.send_json("GET", path, .None)?
+        if found.status == 404 { continue }
+        bb.api.check_status(found, bb.api.url(path)?)?
+        return bb.json.text_at(found.json(), "target.hash")
+    }
+    bb.json.text_at(bb.api.call("GET", "${repo.api_path()}/commit/${bb.api.escaped(name)}", .None)?, "hash")
+}
+
+/// The API path of `path` at `commit`, with each folder name escaped.
+pub fn Repo.source_path(r: Repo, commit: str, path: str) -> str {
+    let words: Vec<str> = []
+    for word in path.split("/") {
+        if !word.is_empty() && word != "." { words.push(bb.api.escaped(word)) }
+    }
+    "${r.api_path()}/src/$commit/${std.text.join(words, "/")}"
+}

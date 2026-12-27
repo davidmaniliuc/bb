@@ -1,0 +1,134 @@
+namespace bb.commands.repo
+
+/// One entry of a folder, in git's terms.
+priv struct Entry {
+    path: str
+    kind: str
+    mode: u64
+    size: u64
+}
+
+priv fn Entry.name(e: Entry) -> str {
+    let words = e.path.split("/")
+    words[words.len() - 1].clone()
+}
+
+priv fn read_entry(data: std.json.Value) -> Entry {
+    let marks = [bb.json.text_of(mark) for mark in bb.json.list_at(data, "attributes")]
+    let (kind, mode): (str, u64) = if bb.json.text_at(data, "type") == "commit_directory" {
+        ("dir", 0o040000)
+    } else if marks.contains("subrepository") {
+        ("submodule", 0o160000)
+    } else if marks.contains("link") {
+        ("symlink", 0o120000)
+    } else if marks.contains("executable") {
+        ("file", 0o100755)
+    } else {
+        ("file", 0o100644)
+    }
+    Entry { path: bb.json.text_at(data, "path"), kind, mode, size: std.num.parse_u64(bb.json.text_at(data, "size")) ?? 0 }
+}
+
+/// `mode` as git prints it: `100644`.
+priv fn octal(mode: u64) -> str {
+    let out = ""
+    for place in [32768u64, 4096, 512, 64, 8, 1] { out.push("${mode / place % 8}") }
+    out
+}
+
+priv fn Entry.field(e: Entry, name: str) -> std.json.Value {
+    match name {
+        "mode" => bb.json.number(e.mode),
+        "modeOctal" => bb.json.string(octal(e.mode)),
+        "name" => bb.json.string(e.name()),
+        "path" => bb.json.string(e.path),
+        "nameRaw" => bb.json.string(std.enc.base64_str(e.name(), .Standard)),
+        "pathRaw" => bb.json.string(std.enc.base64_str(e.path, .Standard)),
+        "size" => bb.json.number(e.size),
+        "type" => bb.json.string(e.kind),
+        "gitType" => bb.json.string(match e.kind { "dir" => "tree", "submodule" => "commit", _ => "blob" }),
+        // Bitbucket doesn't give the hashes of files and folders.
+        "gitSHA" => bb.json.string(""),
+        _ => .Null,
+    }
+}
+
+pub fn read_dir(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let repo = bb.repo.base_repo(call)?
+    let path = if call.args.is_empty() { "" } else { call.args[0].clone() }
+    let commit = bb.repo.resolve_ref(repo, call.text("ref") ?? "")?
+    let place = repo.source_path(commit, path)
+    let first = bb.api.call("GET", "$place${if place.ends_with("/") { "" } else { "/" }}?pagelen=100", .None)?
+    if bb.json.value_at(first, "values") is .Null { fail bb.stop("$path is a file; use `bb repo read-file`") }
+    let entries = [read_entry(data) for data in bb.api.pages("$place${if place.ends_with("/") { "" } else { "/" }}?pagelen=100", 1000000)?.items]
+    if wanted is .Some(fields) {
+        let names = fields.clone()
+        names.sort()
+        let shown = [bb.json.object([(name.clone(), entry.field(name)) for name in names]) for entry in entries]
+        return bb.output.print_json(bb.json.object([("entries", bb.json.array(shown)), ("gitSHA", bb.json.string("")), ("id", bb.json.string(""))]), call)?
+    }
+    let shown_path = if path.is_empty() { repo.full_name() } else { "${repo.full_name()}/$path" }
+    if entries.is_empty() { return std.sys.Stdio.eprintln("No entries found in $shown_path") }
+    if !std.sys.Stdio.is_tty(1) {
+        for entry in entries { bb.platform.print("${entry.kind}\t${entry.name()}\t${octal(entry.mode)}\t${entry.size}\n")? }
+        return
+    }
+    bb.platform.print("Showing ${entries.len()} ${if entries.len() == 1 { "entry" } else { "entries" }} in $shown_path\n\n")?
+    let table = bb.output.Table { headers: ["type", "name", "size"] }
+    for entry in entries {
+        let runs = entry.mode == 0o100755
+        let style = match entry.kind { "dir" => "34", "symlink" => "36", "submodule" => "33", _ => if runs { "32" } else { "" } }
+        table.rows.push([
+            bb.output.plain(if runs { "file*" } else { entry.kind }),
+            bb.output.Cell { text: entry.name(), style },
+            bb.output.plain(if entry.kind is "dir" | "submodule" { "-" } else { bb.text.file_size(entry.size) }),
+        ])
+    }
+    bb.output.print_table(table)?
+}
+
+pub fn read_file(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    if wanted.is_some() && call.given("output") { fail bb.misuse("specify only one of `--json` or `--output`") }
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let repo = bb.repo.base_repo(call)?
+    let path = call.args[0].clone()
+    let ref = call.text("ref") ?? ""
+    let commit = bb.repo.resolve_ref(repo, ref)?
+    let response = read_source(repo, commit, path)?
+    if response.is_json() && !(bb.json.value_at(response.json(), "pagelen") is .Null) { fail bb.stop("$path is a directory; use `bb repo read-dir`") }
+    let content = response.body.view_of()
+    let name = path.split("/")[path.split("/").len() - 1].clone()
+    if wanted is .Some(fields) {
+        let names = fields.clone()
+        names.sort()
+        let members: Vec<(str, std.json.Value)> = []
+        for field in names {
+            members.push((field.clone(), match field {
+                "content" => bb.json.string(std.enc.base64_str(content, .Standard)),
+                "encoding" => bb.json.string("base64"),
+                "name" => bb.json.string(name),
+                "path" => bb.json.string(path),
+                "size" => bb.json.number(content.len()),
+                "type" => bb.json.string("file"),
+                "url" | "downloadUrl" => bb.json.string(bb.api.url(repo.source_path(commit, path))?),
+                "htmlUrl" => bb.json.string("${repo.web_url()}/src/$commit/$path"),
+                _ => bb.json.string(""),
+            }))
+        }
+        return bb.output.print_json(bb.json.object(members), call)?
+    }
+    if call.text("output") is .Some(target) {
+        let to = bb.platform.save(content, target, name, call.on("clobber"))?
+        if std.sys.Stdio.is_tty(1) { bb.platform.done("Wrote $path to $to") }
+        return
+    }
+    if content.is_empty() { return bb.platform.warn("file is empty") }
+    let is_binary = content.any({ b => b == 0 })
+    if is_binary && std.sys.Stdio.is_tty(1) { fail bb.stop("binary file (${bb.text.file_size(content.len())}); use --output to save to a file or pipe stdout") }
+    if !is_binary && !call.on("allow-escape-sequences") && content.any({ b => b == 27 }) {
+        fail bb.stop("file contains terminal escape sequences; use --allow-escape-sequences to read anyway")
+    }
+    bb.platform.print_bytes(content)?
+}

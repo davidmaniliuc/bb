@@ -21,3 +21,13 @@ pub fn git_attached(args: Vec<str>) needs { std.sys.Process } fails { bb.Stop } 
 pub fn git_succeeds(args: Vec<str>) -> bool needs { std.sys.Process } fails { bb.Stop } {
     run("git", args, "")?.code == 0
 }
+
+/// Clones `address` into `folder` with git's own `flags`, showing its progress.
+pub fn git_clone(address: str, folder: str, flags: Vec<str>) needs { std.sys.Process } fails { bb.Stop } {
+    let args: Vec<str> = ["clone"]
+    for flag in flags { args.push(flag.clone()) }
+    args.push("--")
+    args.push(address.clone())
+    args.push(folder.clone())
+    git_attached(args)?
+}

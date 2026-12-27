@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -27,7 +28,7 @@ BB = ROOT / ("bb.exe" if WINDOWS else "bb")
 TOKEN = 'ATATT3x"Ff\\GF0_secret=1A2B'
 EMAIL = "ana@example.com"
 KNOWN = [
-    (methods.split(), re.compile("^" + re.sub(r"\{(path|name)\}", ".+", path).replace("{", "(?P<_").replace("}", ">[^/]+)") + "/?$"))
+    (methods.split(), re.compile("^" + re.sub(r"\{name\}", ".+", path).replace("{path}", ".*").replace("{", "(?P<_").replace("}", ">[^/]+)") + "/?$"))
     for methods, path in (
         line.rsplit(" ", 1) for line in (ROOT / "tests/bitbucket_paths.txt").read_text(encoding="utf-8").splitlines() if line[0] != "#"
     )
@@ -312,7 +313,9 @@ def check(name, state):
             "created_on": "2026-03-10T12:00:00+00:00", "updated_on": "2026-03-10T12:01:05+00:00"}
 
 
-class Pulls(Case):
+class Work(Case):
+    """Signed in, in a clone of acme/shop."""
+
     def setUp(self):
         super().setUp()
         self.env |= {"BB_TOKEN": TOKEN, "BB_EMAIL": EMAIL}
@@ -341,6 +344,15 @@ class Pulls(Case):
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True, encoding="utf-8").stdout.strip()
 
+    def serve_over_ssh(self, bare):
+        """Makes git reach `bare` at the ssh address of acme/shop, and points origin there."""
+        ssh = self.home / "ssh.py"
+        ssh.write_text(f"import subprocess, sys\nsys.exit(subprocess.call(['git', 'upload-pack', {str(bare)!r}]))\n")
+        self.env["GIT_SSH_COMMAND"] = f'"{pathlib.Path(sys.executable).as_posix()}" "{ssh.as_posix()}"'
+        self.git("remote", "set-url", "origin", "git@bitbucket.org:acme/shop.git")
+
+
+class Pulls(Work):
     def test_list(self):
         self.assertEqual(self.bb("pr", "list").stdout, "12\tFix the cart\tfeature\tOPEN\t2026-03-10T12:00:00Z\n")
         self.assertEqual(self.last()["query"]["state"], ["OPEN"])
@@ -545,10 +557,7 @@ class Pulls(Case):
         """A bare repository that git reaches at Ana's address over ssh and at Bo's over https."""
         bare = self.home / "bare.git"
         subprocess.run(["git", "clone", "-q", "--bare", str(self.repo), str(bare)], env=self.env, check=True, capture_output=True)
-        ssh = self.home / "ssh.py"
-        ssh.write_text(f"import subprocess, sys\nsys.exit(subprocess.call(['git', 'upload-pack', {str(bare)!r}]))\n")
-        self.env["GIT_SSH_COMMAND"] = f'"{pathlib.Path(sys.executable).as_posix()}" "{ssh.as_posix()}"'
-        self.git("remote", "set-url", "origin", "git@bitbucket.org:acme/shop.git")
+        self.serve_over_ssh(bare)
         self.git("config", "--global", f"url.{bare.as_uri()}.insteadOf", "https://bitbucket.org/bo/shop.git")
 
     def test_checkout(self):
@@ -570,6 +579,213 @@ class Pulls(Case):
     def test_missing_commands_say_what_to_do(self):
         for command in ("reopen", "revert", "update-branch", "lock"):
             self.assertIn("Instead, ", self.bb("pr", command, "12", code=1).stderr)
+
+
+REPO = "/repositories/acme/shop"
+
+
+def repository(name="acme/shop", **more):
+    return {
+        "uuid": "{r}", "full_name": name, "name": name.split("/")[1], "description": "A shop", "is_private": True, "size": 4096,
+        "created_on": "2026-01-01T00:00:00+00:00", "updated_on": "2026-03-10T14:00:00+02:00", "language": "python", "website": "",
+        "mainbranch": {"name": "main"}, "owner": {"uuid": "{w}"}, "has_wiki": True, "has_issues": False, "parent": None, **more,
+    }
+
+
+class Repos(Work):
+    def setUp(self):
+        super().setUp()
+        self.answers["GET", REPO] = repository()
+        self.answers["GET", "/repositories/acme"] = {"values": [repository(), repository("acme/fork", is_private=False, parent=repository())], "size": 7}
+        self.answers["GET", "/user/workspaces"] = {"values": [{"workspace": {"slug": "acme"}}]}
+        self.answers["GET", f"{REPO}/refs/branches/main"] = {"target": {"hash": FULL}, "merge_strategies": ["merge_commit", "squash"]}
+
+    def test_list(self):
+        done = self.bb("repo", "list")
+        self.assertEqual(done.stdout, "acme/shop\tA shop\tprivate\t2026-03-10T12:00:00Z\nacme/fork\tA shop\tpublic, fork\t2026-03-10T12:00:00Z\n")
+        self.assertNotIn("q", self.last()["query"])
+        self.bb("repo", "ls", "acme", "--visibility", "private", "--source", "-l", "Python", "-L", "5")
+        self.assertEqual(self.last()["query"]["q"], ['is_private = true AND language = "python" AND parent = null'])
+        self.assertIn("only one of `--source` or `--fork`", self.bb("repo", "list", "--source", "--fork", code=1).stderr)
+        self.answers["GET", "/user/workspaces"] = {"values": [{"workspace": {"slug": "acme"}}, {"workspace": {"slug": "beta"}}]}
+        self.assertIn("several workspaces (acme, beta)", self.bb("repo", "list", code=1).stderr)
+        self.env["BB_WORKSPACE"] = "acme"
+        self.bb("repo", "list")
+
+    def test_every_json_field_works(self):
+        self.answers["GET", f"{REPO}/forks"] = {"values": [], "size": 4}
+        table = (ROOT / "src/cli/command_table.blood").read_text(encoding="utf-8")
+        fields = table.split("\nC\trepo view\t")[1].split("\nJ\t")[1].split("\n")[0]
+        got = json.loads(self.bb("repo", "view", "--json", fields).stdout)
+        self.assertEqual(sorted(got), sorted(fields.split(",")))
+        self.assertEqual((got["forkCount"], got["pullRequests"], got["visibility"], got["diskUsage"]), (4, {"totalCount": 1}, "PRIVATE", 4))
+        self.assertEqual((got["mergeCommitAllowed"], got["squashMergeAllowed"], got["rebaseMergeAllowed"]), (True, True, False))
+
+    def test_view(self):
+        self.answers["GET", f"{REPO}/src/{FULL}/"] = {"values": [{"path": "a.txt"}, {"path": "README.md"}]}
+        self.answers["GET", f"{REPO}/src/{FULL}/README.md"] = (200, b"# Shop\n", "text/plain")
+        shown = "name:\tacme/shop\ndescription:\tA shop\n--\n# Shop\n\n"
+        for name in ([], ["acme/shop"], ["shop"], ["https://bitbucket.org/acme/shop"]):
+            self.assertEqual(self.bb("repo", "view", *name).stdout, shown, name)
+
+    def test_read_dir(self):
+        self.answers["GET", f"{REPO}/src/{FULL}/lib/"] = {"pagelen": 100, "values": [
+            {"type": "commit_directory", "path": "lib/x"}, {"type": "commit_file", "path": "lib/run", "size": 9, "attributes": ["executable"]},
+            {"type": "commit_file", "path": "lib/a b", "size": 3, "attributes": []}]}
+        self.assertEqual(self.bb("repo", "read-dir", "lib").stdout, "dir\tx\t040000\t0\nfile\trun\t100755\t9\nfile\ta b\t100644\t3\n")
+        self.assertEqual(self.bb("repo", "read-dir", "lib", "--json", "name,type", "-q", ".entries[0].type").stdout, "dir\n")
+
+    def test_read_file(self):
+        path = ("GET", f"{REPO}/src/{FULL}/lib/a%20b")
+        self.answers[path] = (200, b"hello\n", "text/plain")
+        self.assertEqual(self.bb("repo", "read-file", "lib/a b").stdout, "hello\n")
+        self.assertEqual(json.loads(self.bb("repo", "read-file", "lib/a b", "--json", "content,size,name").stdout), {"content": "aGVsbG8K", "name": "a b", "size": 6})
+        self.bb("repo", "read-file", "lib/a b", "-o", ".")
+        self.assertEqual((self.repo / "a b").read_bytes(), b"hello\n")
+        self.assertIn("already exists", self.bb("repo", "read-file", "lib/a b", "-o", "a b", code=1).stderr)
+        self.bb("repo", "read-file", "lib/a b", "-o", "new/deep/")
+        self.assertTrue((self.repo / "new/deep/a b").exists())
+        if sys.platform != "win32":
+            (self.repo / "link").symlink_to("elsewhere")
+            self.assertIn("symlink", self.bb("repo", "read-file", "lib/a b", "-o", "link", "--clobber", code=1).stderr)
+            (self.repo / "way").symlink_to("new")
+            self.assertIn("symlink", self.bb("repo", "read-file", "lib/a b", "-o", "way/", code=1).stderr)
+        self.answers[path] = (200, b"x\x1b[2J", "text/plain")
+        self.assertIn("escape sequences", self.bb("repo", "read-file", "lib/a b", code=1).stderr)
+        self.bb("repo", "read-file", "lib/a b", "-o", "a b", "--clobber")
+        self.assertEqual((self.repo / "a b").read_bytes(), b"x\x1b[2J")
+
+    def test_read_at_a_tag(self):
+        self.answers["GET", f"{REPO}/refs/tags/v1%2F0"] = {"target": {"hash": SHORT}}
+        self.answers["GET", f"{REPO}/src/{SHORT}/a"] = (200, b"old\n", "text/plain")
+        self.assertEqual(self.bb("repo", "read-file", "a", "--ref", "v1/0").stdout, "old\n")
+
+    def test_create(self):
+        self.answers["POST", "/repositories/acme/my-shop"] = repository("acme/my-shop")
+        self.answers["POST", "/repositories/acme/my-shop/src"] = (201, None)
+        self.assertEqual(self.bb("repo", "create", "acme/My Shop", "--private", "-d", "Hi").stdout, "https://bitbucket.org/acme/my-shop\n")
+        self.assertEqual(self.body(), {"scm": "git", "name": "My Shop", "is_private": True, "description": "Hi"})
+        self.bb("repo", "create", "My Shop", "--public", "--add-readme")
+        self.assertEqual(urllib.parse.parse_qs(self.last()["body"]),
+                         {"message": ["Initial commit"], "branch": ["main"], "/README.md": ["# My Shop\n"]})
+        self.assertIn("`--public`, `--private`", self.bb("repo", "create", "x", code=1).stderr)
+        self.assertIn("public or private", self.bb("repo", "create", "x", "--internal", code=1).stderr)
+
+    def test_create_from_a_folder(self):
+        self.answers["POST", "/repositories/acme/new"] = repository("acme/new")
+        self.assertIn("no commits found", self.bb("repo", "create", "new", "--private", "-s", ".", "--push", code=1).stderr)
+        self.assertEqual(len(self.server.seen), 0)
+        self.commit("Start", "main")
+        self.reach("acme/new")
+        self.bb("repo", "create", "new", "--private", "-s", ".", "--remote", "bitbucket", "--push")
+        self.assertEqual(self.git("config", "remote.bitbucket.url"), "https://bitbucket.org/acme/new.git")
+        self.assertEqual(self.git("rev-parse", "bitbucket/main"), self.git("rev-parse", "HEAD"))
+
+    def reach(self, name):
+        """Makes git find a copy of this folder's commits at `name`'s address."""
+        bare = self.home / f"{name.replace('/', '-')}.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.repo), str(bare)], env=self.env, check=True, capture_output=True)
+        self.git("config", "--global", f"url.{bare.as_uri()}.insteadOf", f"https://bitbucket.org/{name}.git")
+        return bare
+
+    def test_clone(self):
+        self.commit("Start", "main")
+        self.reach("acme/shop")
+        self.bb("repo", "clone", "shop", "copy", "--", "--depth", "1")
+        self.assertEqual(self.git("-C", "copy", "config", "remote.origin.url"), "https://bitbucket.org/acme/shop.git")
+        self.reach("acme/fork")
+        self.answers["GET", "/repositories/acme/fork"] = repository("acme/fork", parent=repository())
+        self.bb("repo", "clone", "acme/fork")
+        self.assertEqual(self.git("-C", "fork", "config", "remote.upstream.bb-resolved"), "base")
+        self.assertEqual(self.git("-C", "fork", "rev-parse", "upstream/main"), self.git("rev-parse", "HEAD"))
+
+    def test_fork(self):
+        self.answers["POST", f"{REPO}/forks"] = (201, repository("beta/shop", parent=repository()))
+        self.assertEqual(self.bb("repo", "fork", "--org", "beta", "--remote").stdout, "https://bitbucket.org/beta/shop\n")
+        self.assertEqual(self.body(), {"workspace": {"slug": "beta"}})
+        self.assertEqual((self.git("config", "remote.origin.url"), self.git("config", "remote.upstream.url")),
+                         ("https://bitbucket.org/beta/shop.git", "https://bitbucket.org/acme/shop.git"))
+        self.answers["POST", f"{REPO}/forks"] = (400, {"error": {"message": "Repository with this Slug and Owner already exists."}})
+        self.answers["GET", "/repositories/beta/shop"] = repository("beta/shop", parent=repository())
+        self.assertEqual(self.bb("repo", "fork", "acme/shop", "--org", "beta").stderr, "beta/shop already exists\n")
+        self.answers["GET", "/repositories/beta/shop"] = repository("beta/shop")
+        self.assertIn("already exists. (HTTP 400)", self.bb("repo", "fork", "acme/shop", "--org", "beta", code=1).stderr)
+
+    def test_edit(self):
+        self.answers["PUT", REPO] = repository()
+        self.bb("repo", "edit", "-d", "New", "--default-branch", "dev", "--enable-wiki=false")
+        self.assertEqual(self.body(), {"description": "New", "mainbranch": {"type": "branch", "name": "dev"}, "has_wiki": False})
+        self.assertIn("requires --accept-visibility-change-consequences", self.bb("repo", "edit", "--visibility", "public", code=1).stderr)
+        self.assertIn("no topics", self.bb("repo", "edit", "--add-topic", "x", code=1).stderr)
+        seen = len(self.server.seen)
+        self.bb("repo", "edit", "acme/typo", "-d", "x", code=1)
+        self.assertEqual([s["method"] for s in self.server.seen[seen:]], ["GET"])
+
+    def test_rename(self):
+        self.answers["PUT", REPO] = repository("acme/store")
+        self.assertIn("--yes required", self.bb("repo", "rename", "store", code=1).stderr)
+        self.bb("repo", "rename", "store", "--yes")
+        self.assertEqual((self.body(), self.git("config", "remote.origin.url")), ({"name": "store"}, "https://bitbucket.org/acme/store.git"))
+
+    def test_delete(self):
+        self.answers["DELETE", REPO] = (204, None)
+        self.assertIn("--yes required", self.bb("repo", "delete", "acme/shop", code=1).stderr)
+        self.assertIn("cannot non-interactively delete current repository", self.bb("repo", "delete", "--yes", code=1).stderr)
+        self.assertEqual(len(self.server.seen), 0)
+        self.bb("repo", "delete", "acme/shop", "--yes")
+        self.assertEqual(self.last()["method"], "DELETE")
+
+    def test_set_default(self):
+        self.git("remote", "add", "fork", "git@bitbucket.org:bo/shop.git")
+        self.assertIn("No default remote repository", self.bb("repo", "set-default", "--view").stderr)
+        self.bb("repo", "set-default", "bo/shop")
+        self.assertEqual(self.bb("repo", "set-default", "-v").stdout, "bo/shop\n")
+        self.bb("repo", "set-default", "origin")
+        self.assertEqual(self.bb("repo", "set-default", "-v").stdout, "acme/shop\n")
+        self.bb("repo", "set-default", "--unset")
+        self.assertEqual(self.bb("repo", "set-default", "-v").stdout, "")
+        self.assertIn("does not correspond to any git remotes", self.bb("repo", "set-default", "x/y", code=1).stderr)
+
+    def test_sync(self):
+        self.commit("Start", "main")
+        old = self.git("rev-parse", "HEAD")
+        tip = self.commit("Two")
+        bare = self.home / "bare.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.repo), str(bare)], env=self.env, check=True, capture_output=True)
+        self.serve_over_ssh(bare)
+        self.git("reset", "-q", "--hard", old)
+        self.bb("repo", "sync")
+        self.assertEqual(self.git("rev-parse", "HEAD"), tip)
+        self.git("reset", "-q", "--hard", old)
+        self.commit("Other")
+        self.assertIn("diverging changes", self.bb("repo", "sync", code=1).stderr)
+        (self.repo / "dirty").write_text("x")
+        self.assertIn("uncommitted/untracked", self.bb("repo", "sync", "--force", code=1).stderr)
+        (self.repo / "dirty").unlink()
+        self.bb("repo", "sync", "--force")
+        self.assertEqual(self.git("rev-parse", "HEAD"), tip)
+        self.git("checkout", "-q", "-b", "other")
+        self.git("branch", "-f", "main", old)
+        self.bb("repo", "sync", "-b", "main")
+        self.assertEqual((self.git("rev-parse", "main"), self.git("branch", "--show-current")), (tip, "other"))
+
+    def test_deploy_keys(self):
+        key = {"id": 3, "label": "ci", "key": "ssh-ed25519 AAAA", "added_on": "2026-03-10T12:00:00+00:00"}
+        self.answers["GET", f"{REPO}/deploy-keys"] = {"values": [key]}
+        self.answers["POST", f"{REPO}/deploy-keys"] = key
+        self.answers["DELETE", f"{REPO}/deploy-keys/3"] = (204, None)
+        self.assertEqual(self.bb("repo", "deploy-key", "list").stdout, "3\tci\tread-only\tssh-ed25519 AAAA\t2026-03-10T12:00:00Z\n")
+        self.bb("repo", "deploy-key", "add", "-", "-t", "ci", stdin="ssh-ed25519 AAAA\n")
+        self.assertEqual(self.body(), {"key": "ssh-ed25519 AAAA", "label": "ci"})
+        seen = len(self.server.seen)
+        self.assertIn("private key", self.bb("repo", "deploy-key", "add", "-", stdin="-----BEGIN OPENSSH PRIVATE KEY-----", code=1).stderr)
+        self.assertIn("can only read", self.bb("repo", "deploy-key", "add", "-", "-w", stdin="x", code=1).stderr)
+        self.assertEqual(len(self.server.seen), seen)
+        self.bb("repo", "deploy-key", "delete", "3")
+
+    def test_missing_commands_say_what_to_do(self):
+        for command in ("archive", "unarchive", "autolink", "gitignore", "license"):
+            self.assertIn("Instead, ", self.bb("repo", command, "list", code=1).stderr)
 
 
 if __name__ == "__main__":

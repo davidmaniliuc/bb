@@ -1,0 +1,62 @@
+namespace bb.commands.repo
+
+pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let changes: Vec<(str, std.json.Value)> = []
+    if call.text("description") is .Some(text) { changes.push(("description", bb.json.string(text))) }
+    if call.text("homepage") is .Some(url) { changes.push(("website", bb.json.string(url))) }
+    if call.text("default-branch") is .Some(name) {
+        changes.push(("mainbranch", bb.json.object([("type", bb.json.string("branch")), ("name", bb.json.string(name))])))
+    }
+    if call.given("enable-wiki") { changes.push(("has_wiki", bb.json.boolean(call.on("enable-wiki")))) }
+    if call.given("allow-forking") { changes.push(("fork_policy", bb.json.string(if call.on("allow-forking") { "allow_forks" } else { "no_forks" }))) }
+    if call.text("visibility") is .Some(kind) {
+        if !(kind is "public" | "private") { fail bb.misuse("invalid argument ${bb.text.quoted(kind)} for \"--visibility\" flag: valid values are {public|private}") }
+        if !call.on("accept-visibility-change-consequences") {
+            fail bb.misuse("use of --visibility flag requires --accept-visibility-change-consequences flag")
+        }
+        changes.push(("is_private", bb.json.boolean(kind == "private")))
+    }
+    if changes.is_empty() { fail bb.misuse("specify properties to edit when not running interactively") }
+    // The same request creates a repository that doesn't exist, so make sure it does.
+    let asked = bb.repo.chosen(call)?
+    let repo = bb.repo.repo_in(bb.repo.details(asked)?) ?? asked
+    let _ = bb.api.call("PUT", repo.api_path(), .Some(bb.json.object(changes)))?
+    bb.platform.told("Edited repository ${repo.full_name()}")?
+}
+
+pub fn rename(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let prompting = bb.platform.can_prompt()
+    if call.args.is_empty() && !prompting { fail bb.misuse("new name argument required when not running interactively") }
+    if !call.args.is_empty() && !call.given("repo") && !call.on("yes") && !prompting { fail bb.misuse("--yes required when passing a single argument") }
+    let asked = bb.repo.base_repo(call)?
+    let old = bb.repo.repo_in(bb.repo.details(asked)?) ?? asked
+    let name = if call.args.is_empty() { bb.platform.ask("Rename ${old.full_name()} to:", "")? } else { call.args[0].clone() }
+    if name.is_empty() { fail bb.stop("the new name can't be blank") }
+    if name.contains("/") { fail bb.stop("New repository name cannot contain '/' character - transfer a repository to another workspace in its settings on Bitbucket.") }
+    if !call.args.is_empty() && !call.given("repo") && !call.on("yes") && !bb.platform.confirm("Rename ${old.full_name()} to $name?", false)? { return }
+    let answer = bb.api.call("PUT", old.api_path(), .Some(bb.json.object([("name", bb.json.string(name))])))?
+    let new = bb.repo.repo_in(answer) ?? bb.repo.Repo { workspace: old.workspace.clone(), slug: slug_of(name) }
+    bb.platform.told("Renamed repository ${new.full_name()}")?
+    if call.given("repo") { return }
+    for remote in bb.repo.remotes()? {
+        if remote.repo.full_name().lower() != old.full_name().lower() { continue }
+        let address = bb.platform.git(["remote", "get-url", remote.name.clone()])?
+        let _ = bb.platform.git(["remote", "set-url", remote.name.clone(), new.clone_url(if address.starts_with("http") { "https" } else { "ssh" })])?
+        bb.platform.told("Updated the ${bb.text.quoted(remote.name)} remote")?
+    }
+}
+
+pub fn delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_sure = call.on("yes")
+    if !is_sure && !bb.platform.can_prompt() { fail bb.misuse("--yes required when not running interactively") }
+    if call.args.is_empty() && !bb.platform.can_prompt() {
+        fail bb.misuse("cannot non-interactively delete current repository. Please specify a repository or run interactively")
+    }
+    let repo = bb.repo.chosen(call)?
+    if !is_sure {
+        let typed = bb.platform.ask("Type ${repo.full_name()} to confirm deletion:", "")?
+        if typed != repo.full_name() { fail bb.stop("You entered ${bb.text.quoted(typed)}, so nothing was deleted") }
+    }
+    let _ = bb.api.call("DELETE", repo.api_path(), .None)?
+    bb.platform.told("Deleted repository ${repo.full_name()}")?
+}

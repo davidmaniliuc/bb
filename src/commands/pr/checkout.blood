@@ -12,7 +12,7 @@ pub fn checkout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     for known in bb.repo.remotes()? {
         if remote.is_empty() && known.repo.full_name().lower() == from.full_name().lower() { remote = known.name.clone() }
     }
-    let address = if remote.is_empty() { from.clone_url(protocol()?) } else { remote.clone() }
+    let address = if remote.is_empty() { from.clone_url(bb.account.git_protocol()?) } else { remote.clone() }
     let tracking = "refs/remotes/$remote/$head"
     if call.on("detach") {
         bb.platform.git_attached(["fetch", address, "+refs/heads/$head", "--no-tags"])?
@@ -44,10 +44,4 @@ priv fn update_submodules(call: bb.cli.Call) needs { std.sys.Process } fails { b
     if !call.on("recurse-submodules") { return }
     bb.platform.git_attached(["submodule", "sync", "--recursive"])?
     bb.platform.git_attached(["submodule", "update", "--init", "--recursive"])?
-}
-
-/// How the active account wants git to connect.
-pub fn protocol() -> str needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
-    let stored = bb.account.load_accounts()?
-    if stored.accounts.is_empty() { "https" } else { stored.accounts[0].git_protocol.clone() }
 }

@@ -1,0 +1,53 @@
+namespace bb.commands.repo
+
+pub fn deploy_key_list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let repo = bb.repo.base_repo(call)?
+    let keys = bb.api.pages("${repo.api_path()}/deploy-keys?pagelen=100", 10000)?.items
+    if wanted is .Some(fields) {
+        let names = fields.clone()
+        names.sort()
+        return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), key_field(key, name)) for name in names]) for key in keys]), call)?
+    }
+    if keys.is_empty() {
+        if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("no deploy keys found in ${repo.full_name()}") }
+        return
+    }
+    let table = bb.output.Table { headers: ["id", "title", "type", "key", "created at"] }
+    for key in keys {
+        table.rows.push([
+            bb.output.plain(bb.json.text_at(key, "id")),
+            bb.output.plain(bb.json.text_at(key, "label")),
+            bb.output.plain("read-only"),
+            bb.output.plain(bb.json.text_at(key, "key")),
+            bb.output.time_cell(bb.json.text_at(key, "added_on")),
+        ])
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn key_field(key: std.json.Value, name: str) -> std.json.Value {
+    match name {
+        "createdAt" => bb.json.string(bb.text.utc(bb.json.text_at(key, "added_on"))),
+        "title" => bb.json.string(bb.json.text_at(key, "label")),
+        "readOnly" => bb.json.boolean(true),
+        _ => bb.json.value_at(key, name),
+    }
+}
+
+pub fn deploy_key_add(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let key = bb.platform.read_text_file(call.args[0])?.trim()
+    if key.contains("PRIVATE KEY") { fail bb.stop("${call.args[0]} is a private key; pass the public one, which ends in .pub") }
+    let repo = bb.repo.base_repo(call)?
+    let request: Vec<(str, std.json.Value)> = [("key", bb.json.string(key)), ("label", bb.json.string(call.text("title") ?? ""))]
+    let _ = bb.api.call("POST", "${repo.api_path()}/deploy-keys", .Some(bb.json.object(request)))?
+    bb.platform.told("Deploy key added to ${bb.platform.styled(repo.full_name(), "1", 1)}")?
+}
+
+pub fn deploy_key_delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let repo = bb.repo.base_repo(call)?
+    let _ = bb.api.call("DELETE", "${repo.api_path()}/deploy-keys/${bb.api.escaped(call.args[0])}", .None)?
+    bb.platform.told("Deploy key deleted from ${bb.platform.styled(repo.full_name(), "1", 1)}")?
+}

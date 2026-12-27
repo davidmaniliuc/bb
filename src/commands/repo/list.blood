@@ -1,0 +1,48 @@
+/// `bb repo`: gh's repository commands, over Bitbucket's.
+namespace bb.commands.repo
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    if call.on("source") && call.on("fork") { fail bb.misuse("specify only one of `--source` or `--fork`") }
+    let wanted = bb.output.json_wanted(command, call)?
+    let conditions: Vec<str> = []
+    match call.text("visibility") ?? "" {
+        "" => {},
+        "public" => conditions.push("is_private = false"),
+        "private" => conditions.push("is_private = true"),
+        other => fail bb.misuse("invalid argument ${bb.text.quoted(other)} for \"--visibility\" flag: valid values are {public|private}"),
+    }
+    if call.text("language") is .Some(language) { conditions.push("language = ${bb.api.filter_word(language.lower())}") }
+    if call.on("source") { conditions.push("parent = null") }
+    if call.on("fork") { conditions.push("parent != null") }
+    let workspace = if call.args.is_empty() { bb.repo.own_workspace()? } else { call.args[0].clone() }
+    let params: Vec<(str, str)> = [("pagelen", "${std.num.min(limit, 100)}"), ("sort", "-updated_on")]
+    if !conditions.is_empty() { params.push(("q", std.text.join(conditions, " AND "))) }
+    let page = bb.api.pages(bb.api.with_query("repositories/${bb.api.escaped(workspace)}", params), limit)?
+    if wanted is .Some(fields) {
+        let out: Vec<std.json.Value> = []
+        for data in page.items { out.push(bb.repo.export(data, fields)?) }
+        return bb.output.print_json(bb.json.array(out), call)?
+    }
+    if std.sys.Stdio.is_tty(1) {
+        let heading = if page.items.is_empty() {
+            if conditions.is_empty() { "There are no repositories in @$workspace" } else { "No results match your search" }
+        } else {
+            "Showing ${page.items.len()} of ${page.total} repositories in @$workspace${if conditions.is_empty() { "" } else { " that match your search" }}"
+        }
+        bb.platform.print("\n$heading\n\n")?
+    }
+    if page.items.is_empty() { return }
+    let table = bb.output.Table { headers: ["name", "description", "info", "updated"] }
+    for data in page.items {
+        let info = if bb.repo.is_private(data) { "private" } else { "public" }
+        table.rows.push([
+            bb.output.Cell { text: bb.json.text_at(data, "full_name"), style: "1" },
+            bb.output.plain(bb.text.one_line(bb.json.text_at(data, "description"))),
+            bb.output.Cell { text: if bb.repo.is_fork(data) { "$info, fork" } else { info }, style: if bb.repo.is_private(data) { "33" } else { "90" } },
+            bb.output.time_cell(bb.json.text_at(data, "updated_on")),
+        ])
+    }
+    bb.output.print_table(table)?
+}

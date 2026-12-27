@@ -8,3 +8,26 @@ pub fn read_text_file(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fail
         std.Malformed { .. } => fail bb.stop("$path isn't UTF-8 text"),
     }
 }
+
+/// Writes `content` to `target`, or into it as `name` when it is a folder or ends like one, and
+/// returns the file's path. Never writes through a symlink, whose real target could be anywhere.
+pub fn save(content: [u8], target: str, name: str, replacing: bool) -> str needs { std.sys.Fs } fails { bb.Stop } {
+    let is_folder = target.ends_with("/") || target.ends_with("\\") || kind_of(target) is .Some(.Dir)
+    if kind_of(target) is .Some(.Symlink) { fail bb.stop("output path is a symlink") }
+    let to = if is_folder { std.path.join(target, name) } else { target.clone() }
+    let taken = kind_of(to)
+    if taken is .Some(.Symlink) { fail bb.stop("output path is a symlink") }
+    if taken.is_some() && !replacing { fail bb.stop("output path already exists: ${bb.text.quoted(to)} (use --clobber to overwrite)") }
+    let folder = std.path.parent(to) catch { _ => "" }
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { e => fail bb.io_stop(e) } }
+    std.sys.Fs.write(to, content.to_vec()) catch { e => fail bb.io_stop(e) }
+    to
+}
+
+/// What is at `path`, without following a symlink.
+priv fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    // A slash at the end would follow the link.
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) is 47 | 92 { end -= 1 }
+    if (try std.sys.Fs.lstat(path[..end])) is .Ok(found) { .Some(found.kind) } else { .None }
+}

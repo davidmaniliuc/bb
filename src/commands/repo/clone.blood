@@ -1,0 +1,108 @@
+namespace bb.commands.repo
+
+/// What was typed after the repository: a folder, then git's own flags.
+priv fn clone_words(call: bb.cli.Call) -> (Option<str>, Vec<str>) {
+    let rest = call.args.slice(std.num.min(call.args.len(), 1), call.args.len())
+    if rest.is_empty() || rest[0].starts_with("-") { return (.None, rest) }
+    (.Some(rest[0].clone()), rest.slice(1, rest.len()))
+}
+
+pub fn clone(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() { fail bb.stop("cannot clone: repository argument required") }
+    let asked = bb.repo.named(call.args[0])?
+    let is_wiki = asked.slug.ends_with(".wiki")
+    if is_wiki { asked.slug = asked.slug[..asked.slug.len() - ".wiki".len()].clone() }
+    let data = bb.repo.details(asked)?
+    let repo = bb.repo.repo_in(data) ?? asked
+    let protocol = if call.args[0].contains("://") { bb.text.cut(call.args[0], "://").0 } else if call.args[0].starts_with("git@") { "ssh" } else { bb.account.git_protocol()? }
+    let (folder, flags) = clone_words(call)
+    if is_wiki {
+        if bb.json.text_at(data, "has_wiki") != "true" { fail bb.stop("The '${repo.full_name()}' repository does not have a wiki") }
+        let address = "${repo.clone_url(protocol)}/wiki"
+        return bb.platform.git_clone(address, folder ?? "${repo.slug}.wiki", flags)?
+    }
+    let target = folder ?? repo.slug.clone()
+    bb.platform.git_clone(repo.clone_url(protocol), target, flags)?
+    let parent = bb.repo.repo_in(bb.json.value_at(data, "parent")) ?? return
+    if call.on("no-upstream") {
+        let _ = bb.platform.git(["-C", target, "config", "remote.origin.bb-resolved", "base"])?
+        return
+    }
+    let name = call.text("upstream-remote-name") ?? "upstream"
+    add_upstream(target, if name == "@owner" { parent.workspace.clone() } else { name }, parent, protocol)?
+}
+
+/// Adds the repository a fork came from and makes it the default one.
+priv fn add_upstream(folder: str, name: str, parent: bb.repo.Repo, protocol: str) needs { bb.System } fails { bb.Stop } {
+    let _ = bb.platform.git(["-C", folder.clone(), "remote", "add", name.clone(), parent.clone_url(protocol)])?
+    bb.platform.git_attached(["-C", folder.clone(), "fetch", name.clone()])?
+    let _ = bb.platform.git(["-C", folder.clone(), "config", "remote.$name.bb-resolved", "base"])?
+    if std.sys.Stdio.is_tty(1) {
+        bb.platform.warn("Repository ${bb.platform.styled(parent.full_name(), "1", 2)} set as the default repository. To learn more about the default repository, run: bb repo set-default --help")
+    }
+}
+
+pub fn fork(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_here = call.args.is_empty()
+    let (folder, flags) = clone_words(call)
+    if is_here && !flags.is_empty() { fail bb.misuse("repository argument required when passing git clone flags") }
+    if !is_here && call.given("remote") { fail bb.misuse("the `--remote` flag is unsupported when a repository argument is provided") }
+    if (call.text("org") ?? "x").is_empty() { fail bb.misuse("--org cannot be blank") }
+    let remote_name = call.text("remote-name") ?? "origin"
+    if remote_name.is_empty() { fail bb.misuse("--remote-name cannot be blank") }
+    let from = bb.repo.chosen(call)?
+    let workspace = call.text("org") ?? bb.repo.own_workspace()?
+    let request: Vec<(str, std.json.Value)> = [("workspace", bb.json.object([("slug", bb.json.string(workspace))]))]
+    if call.text("fork-name") is .Some(name) { request.push(("name", bb.json.string(name))) }
+    let path = "${from.api_path()}/forks"
+    let answer = bb.api.send_json("POST", path, .Some(bb.json.object(request)))?
+    let wanted = bb.repo.Repo { workspace, slug: slug_of(call.text("fork-name") ?? from.slug.clone()) }
+    let made = if answer.status == 400 && is_fork_of(wanted, from)? {
+        std.sys.Stdio.eprintln(if std.sys.Stdio.is_tty(1) { "${bb.platform.styled("!", "33", 2)} ${wanted.full_name()} already exists" } else { "${wanted.full_name()} already exists" })
+        wanted
+    } else {
+        bb.api.check_status(answer, bb.api.url(path)?)?
+        let created = bb.repo.repo_in(answer.json()) ?? wanted
+        if std.sys.Stdio.is_tty(1) { bb.platform.done("Created fork ${bb.platform.styled(created.full_name(), "1", 2)}") } else { bb.platform.print("${created.web_url()}\n")? }
+        created
+    }
+    let protocol = bb.account.git_protocol()?
+    if is_here {
+        if !call.on("remote") && (call.given("remote") || !bb.platform.can_prompt() || !bb.platform.confirm("Would you like to add a remote for the fork?", false)?) { return }
+        return add_fork_remote(made, remote_name, call.given("remote-name"), protocol)?
+    }
+    if !call.on("clone") && (call.given("clone") || !bb.platform.can_prompt() || !bb.platform.confirm("Would you like to clone the fork?", false)?) { return }
+    let target = folder ?? made.slug.clone()
+    bb.platform.git_clone(made.clone_url(protocol), target, flags)?
+    add_upstream(target, "upstream", from, protocol)?
+}
+
+priv fn is_fork_of(repo: bb.repo.Repo, parent: bb.repo.Repo) -> bool needs { bb.System } fails { bb.Stop } {
+    let found = bb.api.send_json("GET", repo.api_path(), .None)?
+    found.status == 200 && bb.json.text_at(found.json(), "parent.full_name").lower() == parent.full_name().lower()
+}
+
+/// Adds the fork as `name`. Unless the user chose that name, a remote already called that becomes
+/// `upstream`.
+priv fn add_fork_remote(repo: bb.repo.Repo, name: str, is_chosen: bool, protocol: str) needs { bb.System } fails { bb.Stop } {
+    for remote in bb.repo.remotes()? {
+        if remote.repo.full_name().lower() == repo.full_name().lower() { return bb.platform.done("Using existing remote ${remote.name}") }
+    }
+    if bb.platform.git(["remote"])?.lines().contains(name) {
+        if is_chosen { fail bb.stop("a git remote named '$name' already exists") }
+        let _ = bb.platform.git(["remote", "rename", name.clone(), "upstream"])?
+        bb.platform.done("Renamed remote $name to upstream")
+    }
+    let _ = bb.platform.git(["remote", "add", name.clone(), repo.clone_url(protocol)])?
+    bb.platform.done("Added remote $name")
+}
+
+/// The slug Bitbucket gives a repository called `name`: lower case, with dashes for the rest.
+pub fn slug_of(name: str) -> str {
+    let out = ""
+    for c in name.lower().chars() {
+        let is_kept = c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c is '-' | '_' | '.'
+        if is_kept { std.text.push_char(mut out, c) } else if !out.ends_with("-") { out.push("-") }
+    }
+    out
+}

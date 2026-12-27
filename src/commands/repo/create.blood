@@ -1,0 +1,77 @@
+namespace bb.commands.repo
+
+pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let source = call.text("source")
+    if call.on("public") && call.on("private") { fail bb.misuse("expected exactly one of `--public`, `--private`, or `--internal`") }
+    if source.is_none() {
+        for flag in ["remote", "push"] {
+            if call.given(flag) { fail bb.misuse("the `--$flag` option can only be used with `--source`") }
+        }
+    } else if call.on("clone") || call.on("add-readme") {
+        fail bb.misuse("the `--source` option is not supported with `--clone`, `--template`, `--license`, or `--gitignore`")
+    }
+    let prompting = bb.platform.can_prompt()
+    if call.args.is_empty() && source.is_none() && !prompting { fail bb.misuse("at least one argument required in non-interactive mode") }
+    if !call.on("public") && !call.on("private") && !prompting { fail bb.misuse("`--public`, `--private`, or `--internal` required when not running interactively") }
+    if source is .Some(folder) { check_source(folder, call.on("push"))? }
+    let fallback = source.clone().map({ move folder => folder_name(folder) }) ?? ""
+    let name = if !call.args.is_empty() { call.args[0].clone() } else if source.is_some() && !fallback.is_empty() { fallback } else { bb.platform.ask("Repository name", "")? }
+    if name.is_empty() { fail bb.stop("repository name cannot be blank") }
+    let is_private = call.on("private") || !call.on("public") && bb.platform.confirm("Make it private?", true)?
+    let (first, rest) = bb.text.cut(name, "/")
+    let (workspace, title) = if rest is .Some(title) { (first, title) } else { (bb.repo.own_workspace()?, first) }
+    let repo = bb.repo.Repo { workspace, slug: slug_of(title) }
+    let request: Vec<(str, std.json.Value)> = [("scm", bb.json.string("git")), ("name", bb.json.string(title)), ("is_private", bb.json.boolean(is_private))]
+    if call.text("description") is .Some(text) { request.push(("description", bb.json.string(text))) }
+    if call.on("disable-wiki") { request.push(("has_wiki", bb.json.boolean(false))) }
+    let made = bb.repo.repo_in(bb.api.call("POST", repo.api_path(), .Some(bb.json.object(request)))?) ?? repo
+    if std.sys.Stdio.is_tty(1) {
+        bb.platform.told("Created repository ${made.full_name()} on ${bb.HOST}\n  ${made.web_url()}")?
+    } else {
+        bb.platform.print("${made.web_url()}\n")?
+    }
+    let address = made.clone_url(bb.account.git_protocol()?)
+    if call.on("add-readme") { add_readme(made, title, call.text("description") ?? "")? }
+    if call.on("clone") {
+        // Git warns about cloning an empty repository, and gh doesn't.
+        if call.on("add-readme") { return bb.platform.git_clone(address, made.slug, [])? }
+        let _ = bb.platform.git(["init", "--quiet", "--", made.slug.clone()])?
+        let _ = bb.platform.git(["-C", made.slug.clone(), "remote", "add", "origin", address])?
+        return
+    }
+    let .Some(folder) = source else { return }
+    let remote = call.text("remote") ?? "origin"
+    let _ = bb.platform.git(["-C", folder.clone(), "remote", "add", remote.clone(), address.clone()]) catch { _ => fail bb.stop("X Unable to add remote ${bb.text.quoted(remote)}") }
+    bb.platform.told("Added remote $address")?
+    if call.on("push") {
+        bb.platform.git_attached(["-C", folder, "push", "--set-upstream", remote, "HEAD"])?
+        bb.platform.told("Pushed commits to $address")?
+    }
+}
+
+priv fn check_source(folder: str, pushing: bool) needs { std.sys.Process } fails { bb.Stop } {
+    if !bb.platform.git_succeeds(["-C", folder.clone(), "rev-parse", "--git-dir"])? {
+        if folder == "." { fail bb.stop("current directory is not a git repository. Run `git init` to initialize it") }
+        fail bb.stop("$folder is not a git repository. Run `git -C \"$folder\" init` to initialize it")
+    }
+    if pushing && !bb.platform.git_succeeds(["-C", folder.clone(), "rev-parse", "--verify", "--quiet", "HEAD"])? {
+        fail bb.stop("`--push` enabled but no commits found in $folder")
+    }
+}
+
+/// The last part of the folder's full path.
+priv fn folder_name(folder: str) -> str needs { std.sys.Process } {
+    let top = bb.platform.git(["-C", folder.clone(), "rev-parse", "--show-toplevel"]) catch { _ => return "" }
+    let words = top.split("/")
+    words[words.len() - 1].clone()
+}
+
+/// Commits a README, which is also what gives the repository its main branch.
+priv fn add_readme(repo: bb.repo.Repo, title: str, description: str) needs { bb.System } fails { bb.Stop } {
+    let text = if description.is_empty() { "# $title\n" } else { "# $title\n\n$description\n" }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("message=${bb.api.escaped("Initial commit")}&branch=main&${bb.api.escaped("/README.md")}=${bb.api.escaped(text)}")
+    let url = bb.api.url("${repo.api_path()}/src")?
+    let answer = bb.api.send(bb.api.Request { method: "POST", url: url.clone(), headers: ["Content-Type: application/x-www-form-urlencoded"], body: .Text(bytes) }, bb.account.credential()?)?
+    bb.api.check_status(answer, url)?
+}

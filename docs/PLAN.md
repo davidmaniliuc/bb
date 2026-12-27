@@ -65,7 +65,7 @@ Still to confirm against a real account:
 ## Build order
 
 1. **Foundation (done):** command tree, config, `auth`, `api`, repo detection from git remotes, `--json`, `--jq`, tables.
-2. **Core:** `pr` and `repo`. The tool is usable from here.
+2. **Core (done):** `pr` and `repo`. The tool is usable from here.
 3. **Pipelines:** `run`, `workflow`, `cache`, `secret`, `variable`.
 4. **Jira:** `issue`.
 5. **The rest:** `gist`, `ruleset`, `search`, keys, `browse`, `status`, `alias`, `extension`, `config`, `completion`.

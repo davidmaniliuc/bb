@@ -11,6 +11,10 @@ pub fn help_topic(name: str) -> Option<str> {
 
             BB_REPO: the repository to use, as WORKSPACE/REPO, instead of the one in this directory.
 
+            BB_WORKSPACE: the workspace to use for repositories named without one.
+
+            BB_BROWSER, BROWSER (in order of precedence): the program that opens web pages.
+
             BB_CONFIG_DIR: where bb keeps its files. The default is $$XDG_CONFIG_HOME/bb, then
             %AppData%\\bb on Windows and ~/.config/bb elsewhere.
 

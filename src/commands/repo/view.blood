@@ -1,0 +1,44 @@
+namespace bb.commands.repo
+
+pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let asked = bb.repo.chosen(call)?
+    let branch = call.text("branch") ?? ""
+    if call.on("web") {
+        return bb.platform.open_browser(if branch.is_empty() { asked.web_url() } else { "${asked.web_url()}/src/${bb.api.escaped(branch)}" })?
+    }
+    let data = bb.repo.details(asked)?
+    if wanted is .Some(fields) { return bb.output.print_json(bb.repo.export(data, fields)?, call)? }
+    let repo = bb.repo.repo_in(data) ?? asked
+    let description = bb.json.text_at(data, "description")
+    let readme: Option<str> = if bb.json.text_at(data, "mainbranch.name").is_empty() { .None } else { find_readme(repo, branch)? }
+    if !std.sys.Stdio.is_tty(1) {
+        bb.platform.print("name:\t${repo.full_name()}\ndescription:\t$description\n")?
+        if readme is .Some(text) { bb.platform.print("--\n$text\n")? }
+        return
+    }
+    let about = if description.is_empty() { bb.platform.styled("No description provided", "90", 1) } else { description }
+    let text = readme.map({ move text => text.replace("\u{1b}", "^[") }) ?? bb.platform.styled("This repository does not have a README", "90", 1)
+    bb.platform.print("${bb.platform.styled(repo.full_name(), "1", 1)}\n$about\n\n$text\n\n${bb.platform.styled("View this repository on Bitbucket: ${repo.web_url()}", "90", 1)}\n")?
+}
+
+priv fn find_readme(repo: bb.repo.Repo, ref: str) -> Option<str> needs { bb.System } fails { bb.Stop } {
+    let commit = bb.repo.resolve_ref(repo, ref)?
+    let names = [bb.json.text_at(entry, "path") for entry in bb.api.pages("${repo.source_path(commit, "")}?pagelen=100", 2000)?.items]
+    for wanted in ["readme.md", "readme.markdown", "readme.rst", "readme.txt", "readme"] {
+        for name in names {
+            if name.lower() == wanted {
+                return .Some(std.text.from_utf8_lossy(read_source(repo, commit, name)?.body.view_of()))
+            }
+        }
+    }
+    .None
+}
+
+/// The raw answer for the file at `path`.
+pub fn read_source(repo: bb.repo.Repo, commit: str, path: str) -> bb.api.Response needs { bb.System } fails { bb.Stop } {
+    let url = bb.api.url(repo.source_path(commit, path))?
+    let response = bb.api.send(bb.api.Request { url: url.clone() }, bb.account.credential()?)?
+    bb.api.check_status(response, url)?
+    response
+}

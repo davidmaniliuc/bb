@@ -90,3 +90,8 @@ pub fn ask_secret(question: str) -> str needs { std.sys.Env, std.sys.Stdio, std.
     }
     std.text.from_utf8_lossy(typed.view_of()).trim()
 }
+
+/// Like `done`, on stdout and only for a person: how gh's `repo` commands report.
+pub fn told(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+    if std.sys.Stdio.is_tty(1) { print("${styled("✓", "32", 1)} $text\n")? }
+}

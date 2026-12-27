@@ -81,3 +81,9 @@ pub fn save_accounts(accounts: Accounts) needs { std.sys.Env, std.sys.Fs } fails
         s => fail s,
     }
 }
+
+/// How the active account wants git to connect.
+pub fn git_protocol() -> str needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    let stored = load_accounts()?
+    if stored.accounts.is_empty() { "https" } else { stored.accounts[0].git_protocol.clone() }
+}

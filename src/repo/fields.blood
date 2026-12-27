@@ -1,0 +1,75 @@
+namespace bb.repo
+
+/// The repository in `data` as `--json` shows it: the wanted fields under gh's names, sorted.
+pub fn export(data: std.json.Value, wanted: Vec<str>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let members: Vec<(str, std.json.Value)> = []
+    let names = wanted.clone()
+    names.sort()
+    for name in names {
+        if !members.any({ m => m.0 == name }) { members.push((name.clone(), field(data, name)?)) }
+    }
+    bb.json.object(members)
+}
+
+/// One field under its gh name. What Bitbucket doesn't have is `null`, `false` or empty.
+priv fn field(data: std.json.Value, name: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let repo = repo_in(data) ?? fail bb.stop("Bitbucket sent a repository without a name")
+    match name {
+        "id" => bb.json.value_at(data, "uuid"),
+        "name" => bb.json.string(repo.slug),
+        "nameWithOwner" => bb.json.string(repo.full_name()),
+        "description" => bb.json.string(bb.json.text_at(data, "description")),
+        "url" => bb.json.string(repo.web_url()),
+        "sshUrl" => bb.json.string(repo.clone_url("ssh")),
+        "homepageUrl" => bb.json.string(bb.json.text_at(data, "website")),
+        "owner" => owner(data),
+        "createdAt" => bb.json.string(bb.text.utc(bb.json.text_at(data, "created_on"))),
+        "updatedAt" | "pushedAt" => bb.json.string(bb.text.utc(bb.json.text_at(data, "updated_on"))),
+        "defaultBranchRef" => bb.json.object([("name", bb.json.string(bb.json.text_at(data, "mainbranch.name")))]),
+        "isEmpty" => bb.json.boolean(bb.json.text_at(data, "mainbranch.name").is_empty()),
+        "isPrivate" => bb.json.boolean(is_private(data)),
+        "visibility" => bb.json.string(if is_private(data) { "PRIVATE" } else { "PUBLIC" }),
+        "isInOrganization" => bb.json.boolean(true),
+        "isFork" => bb.json.boolean(is_fork(data)),
+        "parent" => {
+            let from = bb.json.value_at(data, "parent")
+            let parent = repo_in(from) ?? return .Null
+            bb.json.object([("id", bb.json.value_at(from, "uuid")), ("name", bb.json.string(parent.slug)), ("owner", bb.json.object([("login", bb.json.string(parent.workspace))]))])
+        },
+        // gh counts kilobytes.
+        "diskUsage" => bb.json.number((std.num.parse_u64(bb.json.text_at(data, "size")) ?? 0) / 1024),
+        "primaryLanguage" => {
+            let language = bb.json.text_at(data, "language")
+            if language.is_empty() { .Null } else { bb.json.object([("name", bb.json.string(language))]) }
+        },
+        "hasIssuesEnabled" => bb.json.boolean(bb.json.text_at(data, "has_issues") == "true"),
+        "hasWikiEnabled" => bb.json.boolean(bb.json.text_at(data, "has_wiki") == "true"),
+        "forkCount" => bb.json.number(bb.api.pages("${repo.api_path()}/forks?pagelen=1", 1)?.total),
+        "pullRequests" => bb.json.object([("totalCount", bb.json.number(bb.api.pages("${repo.api_path()}/pullrequests?state=OPEN&pagelen=1", 1)?.total))]),
+        "mergeCommitAllowed" => bb.json.boolean(allows(data, repo, "merge_commit")?),
+        "squashMergeAllowed" => bb.json.boolean(allows(data, repo, "squash")?),
+        "rebaseMergeAllowed" => bb.json.boolean(allows(data, repo, "rebase_fast_forward")?),
+        "stargazerCount" => bb.json.number(0),
+        "assignableUsers" | "contactLinks" | "fundingLinks" | "issueTemplates" | "labels" | "languages" | "mentionableUsers"
+            | "milestones" | "projects" | "pullRequestTemplates" | "repositoryTopics" => bb.json.array([]),
+        _ => {
+            let is_switch = ["is", "has", "delete", "uses", "viewerCan", "viewerHas"].any({ start => name.starts_with(start) })
+            if is_switch { bb.json.boolean(false) } else { .Null }
+        },
+    }
+}
+
+pub fn is_fork(data: std.json.Value) -> bool { !(bb.json.value_at(data, "parent") is .Null) }
+
+priv fn owner(data: std.json.Value) -> std.json.Value {
+    let (workspace, _) = bb.text.cut(bb.json.text_at(data, "full_name"), "/")
+    bb.json.object([("id", bb.json.string(bb.json.text_at(data, "owner.uuid"))), ("login", bb.json.string(workspace))])
+}
+
+/// Whether pull requests into the main branch may be merged this way.
+priv fn allows(data: std.json.Value, repo: Repo, strategy: str) -> bool needs { bb.System } fails { bb.Stop } {
+    let main = bb.json.text_at(data, "mainbranch.name")
+    if main.is_empty() { return false }
+    let branch = bb.api.call("GET", "${repo.api_path()}/refs/branches/${bb.api.escaped(main)}", .None)?
+    [bb.json.text_of(name) for name in bb.json.list_at(branch, "merge_strategies")].contains(strategy)
+}
