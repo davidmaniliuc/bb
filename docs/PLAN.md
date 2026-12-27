@@ -13,6 +13,10 @@
 
 Go was considered because it could reuse gh's own code. Blood won because this is a personal project and more fun to build.
 
+Switching language later is fine if Blood turns out to be a bad fit. Decide after step 1 of the build order, while little code depends on it.
+Reasons to switch: compiler bugs that block work, a Blood update that breaks large parts of the code, or `curl` and `bjq` not holding up in real use.
+Go, forked from gh, is the fallback. The command mapping and API notes below apply in any language.
+
 ## Tested: bjq as a library
 
 `bjq` is Blood's jq implementation (`apps/bjq` in `anomalyco/blood`, MIT, targets jq 1.8.2).
