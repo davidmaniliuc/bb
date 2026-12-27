@@ -1753,7 +1753,7 @@ class Skill(Case):
         for keys, where, wanted in (("\r", "\r", [".claude/skills", ".config/goose/skills"]),
                                     (f"{DOWN} {DOWN} \r", f"{DOWN}\r", ["work/.agents/skills", "work/.claude/skills"]),
                                     ("\x1b[D\rcodex \r", "\r", [".agents/skills"])):
-            shown = self.talk([("Which agents do you use?", ""), ("Claude Code (found here)", ""), ("Goose (found here)", ""), ("GitHub Copilot", keys), ("Where should they have it?", where)], "skill", "install")
+            shown = self.talk([("Which agents do you use?", ""), ("[x]  Claude Code", ""), ("[x]  Goose", ""), ("GitHub Copilot", keys), ("Where should they have it?", where)], "skill", "install")
             self.assertEqual(self.copies(), wanted, shown)
             for folder in wanted:
                 shutil.rmtree(self.home / folder / "bb")

@@ -32,7 +32,7 @@ pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         let _ = log_in(call, host, prompting, call.text("email") ?? "")?
         return
     }
-    let choice = bb.platform.choose("What would you like to log in to?", ["Bitbucket and Jira (Jira holds the issues)", "Bitbucket only", "Jira only"])?
+    let choice = bb.platform.choose("What would you like to log in to?", ["Bitbucket and Jira", "Bitbucket only", "Jira only"])?
     if choice != 2 { check_no_env_token(bb.HOST, "have bb store credentials instead")? }
     if choice != 1 { check_no_env_token("Jira", "have bb store credentials instead")? }
     let email = ""
@@ -41,11 +41,9 @@ pub fn login(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         email = log_in(call, host, true, "")?
     }
     if choice != 1 {
-        if choice == 0 { heading("Step 2 of 2: Jira. Atlassian gives each product a token of its own") }
+        if choice == 0 { heading("Step 2 of 2: Jira") }
         let _ = log_in(call, ask_site()?, true, email)?
     }
-    let next = if choice == 2 { "`bb issue list` shows the project's issues" } else if choice == 1 { "`bb pr list` shows the repository's pull requests" } else { "`bb status` shows your pull requests and issues" }
-    std.sys.Stdio.eprintln("\nYou're ready: $next.")
 }
 
 priv fn heading(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } { std.sys.Stdio.eprintln("\n${bb.platform.styled(text, "1", 2)}") }

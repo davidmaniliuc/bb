@@ -26,7 +26,7 @@ pub fn install(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     }
 }
 
-/// Asks which agents to install for. The ones in use here come first, and are the usual answer.
+/// Asks which agents to install for. The ones in use here come first, already taken.
 priv fn ask_agents() -> Vec<bb.skills.Agent> needs { bb.System } fails { bb.Stop } {
     if !bb.platform.can_prompt() { fail bb.misuse("`--agent` is required when bb can't ask, for example `bb skill install --agent claude-code --scope user`") }
     let all = bb.skills.agents()
@@ -35,11 +35,10 @@ priv fn ask_agents() -> Vec<bb.skills.Agent> needs { bb.System } fails { bb.Stop
         if agent.is_used()? { offered.push(agent.clone()) }
     }
     let used = offered.len()
-    for agent in all.slice(0, 5) {
+    for agent in all {
         if !offered.any({ a => a.id == agent.id }) { offered.push(agent.clone()) }
     }
-    let labels = [if i < used { "${offered[i].name} (found here)" } else { offered[i].name.clone() } for i in 0..offered.len()]
-    bb.platform.print("`bb skill install --help` lists more agents, for `--agent`.\n")?
+    let labels = [a.name.clone() for a in offered]
     let picked = bb.platform.choose_several("Which agents do you use?", labels, [i for i in 0..used])?
     [offered[i].clone() for i in picked]
 }

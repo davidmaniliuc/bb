@@ -17,7 +17,7 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let fallback = source.clone().map({ move folder => folder_name(folder) }) ?? ""
     let name = if !call.args.is_empty() { call.args[0].clone() } else if source.is_some() && !fallback.is_empty() { fallback } else { bb.platform.ask("Repository name", "")? }
     if name.is_empty() { fail bb.stop("repository name cannot be blank") }
-    let is_private = call.on("private") || !call.on("public") && bb.platform.choose("Who can see it?", ["Private: only the people you give access", "Public: everyone"])? == 0
+    let is_private = call.on("private") || !call.on("public") && bb.platform.choose("Who can see it?", ["Private", "Public"])? == 0
     let (first, rest) = bb.text.cut(name, "/")
     let (workspace, title) = if rest is .Some(title) { (first, title) } else { (bb.repo.own_workspace()?, first) }
     let repo = bb.repo.Repo { workspace, slug: slug_of(title) }
