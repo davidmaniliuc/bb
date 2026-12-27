@@ -8,6 +8,12 @@ pub fn config_dir() -> str needs { std.sys.Env } fails { bb.Stop } {
     std.path.join(home, ".config/bb")
 }
 
+/// The path of the running bb, with `/` between folders on every system: `std.path` splits only there.
+pub fn own_path() -> str needs { std.os.Libc } fails { bb.Stop } {
+    let path = std.os.self_path() catch { _ => fail bb.stop("bb can't tell where it is installed; run the install script again") }
+    if std.os.target() is .Windows { path.replace("\\", "/") } else { path }
+}
+
 pub fn home_dir() -> str needs { std.sys.Env } fails { bb.Stop } {
     if std.os.target() is .Windows && std.sys.Env.var_non_empty("USERPROFILE") is .Some(dir) { return dir }
     std.sys.Env.var_non_empty("HOME") ?? fail bb.stop("bb can't find your home folder: HOME isn't set")

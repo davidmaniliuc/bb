@@ -2,11 +2,13 @@
 namespace bb.commands.update
 
 pub fn update() needs { bb.System } fails { bb.Stop } {
-    let program = std.os.self_path() catch { _ => fail bb.stop("bb can't tell where it is installed; run the install script again") }
+    let program = bb.platform.own_path()?
+    let folder = std.path.parent(program) catch { _ => "" }
+    if folder.is_empty() { fail bb.stop("bb can't tell where it is installed; run the install script again") }
     let newest = newest_version()?
     if is_newer(newest, bb.VERSION) {
         bb.platform.done("Updating bb ${bb.VERSION} to $newest")
-        run_installer(newest, std.path.parent(program) catch { _ => "." })?
+        run_installer(newest, folder)?
     } else {
         bb.platform.done("bb ${bb.VERSION} is the newest version")
     }
