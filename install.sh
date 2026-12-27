@@ -72,7 +72,6 @@ main() {
     command -v git >/dev/null || echo "bb also needs git, which isn't installed."
     case ":$PATH:" in
         *":$dir:"*) echo "Next, log in: bb auth login" ;;
-        # shellcheck disable=SC2016 # $PATH is for the reader's shell.
         *) printf '%s isn'\''t on your PATH. Add this line to your shell'\''s profile:\n  export PATH="%s:$PATH"\nThen log in: bb auth login\n' "$dir" "$dir" ;;
     esac
 }
