@@ -406,6 +406,26 @@ class Api(Case):
         self.assertEqual(self.bb("api", "/user", "--jq", ".display_name").stdout, "Ana Pop\n")
         self.assertEqual(self.bb("api", "user", "--silent").stdout, "")
 
+    def test_cache_and_verbose(self):
+        count = lambda: sum(s["path"] == "/user" for s in self.server.seen)
+        first = self.bb("api", "user", "--cache", "1h").stdout
+        before = count()
+        self.assertEqual((self.bb("api", "user", "--cache", "1h30m").stdout, count()), (first, before))
+        self.bb("api", "user")
+        self.assertEqual(count(), before + 1)
+        self.env["BB_EMAIL"] = "other@example.com"
+        # Another account is asked for, and never shown the first one's answer.
+        self.bb("api", "user", "--cache", "1h", code=1)
+        self.assertEqual(count(), before + 2)
+        self.assertIn("invalid argument", self.bb("api", "user", "--cache", "soon", code=1).stderr)
+        self.env["BB_EMAIL"] = EMAIL
+        shown = self.bb("api", "user", "--verbose", "-H", "Cookie: secret").stdout
+        self.assertRegex(shown, r"> GET /\S*user HTTP/1.1\n> Host: ")
+        self.assertIn("> Authorization: ********\n> Cookie: ********\n", shown)
+        self.assertIn("< HTTP/1", shown)
+        self.assertIn('"nickname"', shown)
+        self.assertNotIn(TOKEN, shown)
+
     def test_placeholders(self):
         self.git_repo(("origin", "git@bitbucket.org:acme/shop.git"))
         self.server.answers["GET", "/repositories/acme/shop/refs/branches/feature"] = {"name": "feature"}
@@ -812,6 +832,11 @@ class Pulls(Work):
         self.bb("pr", "checkout", "12")
         self.assertEqual((self.git("rev-parse", "HEAD"), self.git("config", "branch.feature.merge")), (tip, "refs/heads/feature"))
         self.git("checkout", "-q", "main")
+        away = self.home / "away"
+        self.bb("pr", "checkout", "12", "--worktree", str(away), "-b", "apart")
+        self.assertEqual((self.git("-C", str(away), "rev-parse", "HEAD"), self.git("branch", "--show-current")), (tip, "main"))
+        self.bb("pr", "checkout", "12", "--worktree", str(self.home / "again"), "--detach")
+        self.assertIn("invalid worktree path", self.bb("pr", "checkout", "12", "--worktree=--force", code=1).stderr)
         self.answers["GET", f"{PULLS}/12"] = pull(source="bo/shop")
         self.bb("pr", "co", "12", "-b", "theirs")
         self.assertEqual((self.git("branch", "--show-current"), self.git("rev-parse", "HEAD")), ("theirs", tip))

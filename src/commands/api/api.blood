@@ -54,9 +54,10 @@ pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         if call.given("jq") { fail bb.misuse("the `--slurp` option is not supported with `--jq` or `--template`") }
         if !paginate { fail bb.misuse("`--paginate` required when passing `--slurp`") }
     }
-    if call.on("silent") && call.given("jq") {
+    if [f.clone() for f in ["silent", "jq", "verbose"] if call.given(f)].len() > 1 {
         fail bb.misuse("only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used")
     }
+    let kept_for: u64 = if call.text("cache") is .Some(text) { read_duration(text)? } else { 0 }
     let fields = read_fields(call)?
     if !call.given("method") && (fields.is_some() || call.given("input")) { method = "POST" }
     let endpoint = fill_placeholders(call.args[0])?
@@ -82,7 +83,8 @@ pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let first = true
     if call.on("slurp") { bb.platform.print("[")? }
     while true {
-        let response = bb.api.send(request, who)?
+        let response = send_cached(request, who, kept_for)?
+        if call.on("verbose") { show_exchange(request, who, response)? }
         if call.on("slurp") && !first { bb.platform.print(",")? }
         show_response(response, call, if jira.is_some() { bb.jira.error_text(response) } else { bb.api.error_text(response) })?
         let next = if paginate && response.is_json() { next_page(response) } else { "" }

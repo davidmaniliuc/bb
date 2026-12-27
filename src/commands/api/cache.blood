@@ -1,0 +1,93 @@
+namespace bb.commands.api
+
+/// The seconds in `1h30m`, the way gh writes a duration.
+pub fn read_duration(text: str) -> u64 fails { bb.Stop } {
+    let total: u64 = 0
+    // The number being read, and whether it has a digit yet.
+    let (count, has_digit): (u64, bool) = (0, false)
+    for byte in std.bytes.of_str(text) {
+        if byte >= '0' && byte <= '9' && count < 1000000 {
+            count = count * 10 + (byte - '0').to_u64()
+            has_digit = true
+            continue
+        }
+        let unit: u64 = match byte {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            _ => 0,
+        }
+        if unit == 0 || !has_digit { fail bad_duration(text) }
+        total += count * unit
+        count = 0
+        has_digit = false
+    }
+    if text.is_empty() || has_digit { fail bad_duration(text) }
+    total
+}
+
+priv fn bad_duration(text: str) -> bb.Stop { bb.misuse("invalid argument ${bb.text.quoted(text)} for \"--cache\" flag: write it like 3600s, 60m or 1h") }
+
+/// The file that keeps the answer to `request`. Its name depends on the credential too, so one
+/// account never reads what another one was sent.
+priv fn cache_name(request: bb.api.Request, who: bb.account.Credential) -> str {
+    let hash = std.hash.Blake3.new()
+    for part in [request.url.clone(), std.text.join(request.headers, "\n"), who.email.clone(), who.token.clone()] {
+        hash.update(part)
+        hash.update("\0")
+    }
+    let out = "cache/"
+    for byte in hash.finish() {
+        for half in [byte / 16, byte % 16] { out.push("0123456789abcdef"[half.to_u64()..half.to_u64() + 1]) }
+    }
+    "$out.json"
+}
+
+/// The answer, from the cache when it is there and younger than `seconds`. Only a successful GET
+/// with JSON is kept, in a file that only the user can read.
+priv fn send_cached(request: bb.api.Request, who: bb.account.Credential, seconds: u64) -> bb.api.Response needs { bb.System } fails { bb.Stop } {
+    if seconds == 0 || request.method != "GET" || !(request.body is .None) { return bb.api.send(request, who)? }
+    let name = cache_name(request, who)
+    let now = (std.sys.Clock.wall().ns / 1000000000).to_u64()
+    let kept = std.sys.Fs.read_text(std.path.join(bb.platform.config_dir()?, name)) catch { _ => "" }
+    let old = std.json.decode<std.json.Value>(kept) ?? std.json.Value.Null
+    let at = std.num.parse_u64(bb.json.text_at(old, "at")) ?? 0
+    if at > 0 && at <= now && now - at < seconds {
+        let response = bb.api.Response { status: 200, status_line: bb.json.text_at(old, "status"), headers: [], body: std.bytes.Bytes.new() }
+        for header in bb.json.list_at(old, "headers") { response.headers.push(bb.api.Header { name: bb.json.text_at(header, "name"), value: bb.json.text_at(header, "value") }) }
+        response.body.push_str(bb.json.text_at(old, "body"))
+        return response
+    }
+    let response = bb.api.send(request, who)?
+    if response.status == 200 && response.is_json() {
+        bb.platform.save_private(name, std.json.encode<std.json.Value>(bb.json.object([
+            ("at", bb.json.number(now)), ("status", bb.json.string(response.status_line)),
+            ("headers", bb.json.array([bb.json.object([("name", bb.json.string(h.name)), ("value", bb.json.string(h.value))]) for h in response.headers])),
+            ("body", bb.json.string(std.text.from_utf8_lossy(response.body.view_of()))),
+        ])))?
+    }
+    response
+}
+
+/// Prints what was asked and what came back, for `--verbose`, without the credential.
+priv fn show_exchange(request: bb.api.Request, who: bb.account.Credential, response: bb.api.Response) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+    let (_, rest) = bb.text.cut(request.url, "://")
+    let (host, path) = bb.text.cut(rest ?? "", "/")
+    let lines: Vec<str> = ["* Request to ${request.url}", "> ${request.method} /${path ?? ""} HTTP/1.1", "> Host: $host"]
+    if !who.token.is_empty() { lines.push("> Authorization: ********") }
+    for header in request.headers {
+        let (name, _) = bb.text.cut(header, ":")
+        lines.push(if name.trim().lower() is "authorization" | "cookie" | "proxy-authorization" { "> $name: ********" } else { "> $header" })
+    }
+    lines.push("")
+    match request.body {
+        .Text(bytes) => lines.push("${std.text.from_utf8_lossy(bytes.view_of())}\n"),
+        .File(name) => lines.push("(the content of $name)\n"),
+        _ => {},
+    }
+    lines.push("< ${response.status_line}")
+    let headers: Vec<str> = ["< ${h.name}: ${if h.name.lower() == "set-cookie" { "********" } else { h.value }}" for h in response.headers]
+    headers.sort()
+    for line in headers { lines.push(line.clone()) }
+    bb.platform.print("${std.text.join(lines, "\n")}\n\n")?
+}

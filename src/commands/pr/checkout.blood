@@ -14,9 +14,13 @@ pub fn checkout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     }
     let address = if remote.is_empty() { from.clone_url(bb.account.git_protocol()?) } else { remote.clone() }
     let tracking = "refs/remotes/$remote/$head"
+    if call.text("worktree") is .Some(path) {
+        // git reads a path that starts with a dash as an option.
+        if path.is_empty() || path.starts_with("-") { fail bb.misuse("invalid worktree path: ${bb.text.quoted(path)}") }
+    }
     if call.on("detach") {
         bb.platform.git_attached(["fetch", address, "+refs/heads/$head", "--no-tags"])?
-        bb.platform.git_attached(["checkout", "--detach", "FETCH_HEAD"])?
+        bb.platform.git_attached(if call.text("worktree") is .Some(path) { ["worktree", "add", "--detach", path, "FETCH_HEAD"] } else { ["checkout", "--detach", "FETCH_HEAD"] })?
         return update_submodules(call)?
     }
     let spec = if remote.is_empty() { "+refs/heads/$head" } else { "+refs/heads/$head:$tracking" }
@@ -25,8 +29,10 @@ pub fn checkout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let tip = bb.platform.git(["rev-parse", if remote.is_empty() { "FETCH_HEAD" } else { tracking }])?
     let is_here = bb.platform.git_succeeds(["show-ref", "--verify", "--quiet", "refs/heads/$local"])?
     if is_here {
-        bb.platform.git_attached(["checkout", local.clone(), "--"])?
-        bb.platform.git_attached(if call.on("force") { ["reset", "--hard", tip] } else { ["merge", "--ff-only", tip] })?
+        bb.platform.git_attached(if call.text("worktree") is .Some(path) { ["worktree", "add", path, local.clone()] } else { ["checkout", local.clone(), "--"] })?
+        in_place(call, if call.on("force") { ["reset", "--hard", tip] } else { ["merge", "--ff-only", tip] })?
+    } else if call.text("worktree") is .Some(path) {
+        bb.platform.git_attached(if remote.is_empty() { ["worktree", "add", "-b", local.clone(), path, tip] } else { ["worktree", "add", "--track", "-b", local.clone(), path, "$remote/$head"] })?
     } else if remote.is_empty() {
         bb.platform.git_attached(["checkout", "-b", local.clone(), tip])?
     } else {
@@ -40,8 +46,15 @@ pub fn checkout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     update_submodules(call)?
 }
 
+/// Runs git where the pull request was checked out: this folder, or the new worktree.
+priv fn in_place(call: bb.cli.Call, args: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
+    let all: Vec<str> = if call.text("worktree") is .Some(path) { ["-C", path] } else { [] }
+    for arg in args { all.push(arg.clone()) }
+    bb.platform.git_attached(all)?
+}
+
 priv fn update_submodules(call: bb.cli.Call) needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
     if !call.on("recurse-submodules") { return }
-    bb.platform.git_attached(["submodule", "sync", "--recursive"])?
-    bb.platform.git_attached(["submodule", "update", "--init", "--recursive"])?
+    in_place(call, ["submodule", "sync", "--recursive"])?
+    in_place(call, ["submodule", "update", "--init", "--recursive"])?
 }

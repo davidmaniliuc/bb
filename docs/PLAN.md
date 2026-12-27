@@ -86,6 +86,7 @@ While a request runs, gh's spinner turns on stderr if both stdout and stderr are
 
 ## Updates and the skill
 
+- `bb api --cache` keeps successful JSON answers to GET in `cache/` of bb's folder, readable only by the user. A file's name is a hash of the address, the headers and the credential.
 - `bb update` isn't in gh. It downloads the newest release's own `install.sh` or `install.ps1` and runs it on the folder bb is in, so there is one way to install.
   The new bb then runs `bb skill update`.
 - `bb skill install` installs only bb's own skill. The agents and folders in `src/skills/agents.blood` are those of gh 2.108.0 (`internal/skills/registry`).
