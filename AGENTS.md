@@ -18,6 +18,7 @@ A module uses only those below it in this list.
 | `src/main.blood`, `src/commands/dispatch.blood` | Entry point, and the match from a command to its handler |
 | `src/commands/<group>/` | One folder per command group, split into files by command |
 | `src/output/` | Tables, `--json`, `--jq` |
+| `src/pulls/` | Pull requests: reading, finding, and gh's names for their fields |
 | `src/repo/` | Which repository a command works on |
 | `src/api/` | HTTP through `curl`, and calls to Bitbucket |
 | `src/account/`, `src/secrets/` | Accounts file and credentials; the system's own store for tokens |

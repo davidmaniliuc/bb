@@ -38,3 +38,45 @@ pub fn shorten(text: str, width: u64) -> str {
     out.push("...")
     out
 }
+
+/// `text` on one line, with every run of whitespace as one space.
+pub fn one_line(text: str) -> str {
+    let words: Vec<str> = []
+    for line in text.replace("\t", " ").lines() {
+        for word in line.split(" ") {
+            if !word.trim().is_empty() { words.push(word.trim()) }
+        }
+    }
+    std.text.join(words, " ")
+}
+
+/// JSON with its escaped control characters made visible (`\u001b` becomes `^[`), as gh does.
+/// Otherwise a title or comment could send commands to the terminal it is printed on.
+pub fn tame_json(json: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    let kept: u64 = 0
+    while at + 1 < json.len() {
+        if json.byte(at) != '\\' {
+            at += 1
+            continue
+        }
+        if json.byte(at + 1) != 'u' || at + 6 > json.len() {
+            at += 2
+            continue
+        }
+        let code = std.num.parse_i64_radix(json[at + 2..at + 6], 16) ?? 65535
+        if code < 32 && !(code is 9 | 10 | 13) || code >= 127 && code < 160 {
+            out.push(json[kept..at])
+            out.push("^")
+            // `^\` needs its backslash escaped to stay JSON.
+            let shown = (if code == 127 { 63 } else { code % 32 + 64 }).to_u8()
+            if shown == '\\' { out.push("\\") }
+            out.push(std.text.from_utf8_lossy([shown]))
+            kept = at + 6
+        }
+        at += 6
+    }
+    out.push(json[kept..])
+    out
+}

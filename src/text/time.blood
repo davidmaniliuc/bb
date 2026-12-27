@@ -1,0 +1,36 @@
+namespace bb.text
+
+const MINUTE: i64 = 60
+const HOUR: i64 = 3600
+const DAY: i64 = 86400
+
+/// `text`, an RFC 3339 time with any offset and fraction, as gh writes times: `2026-01-31T09:05:00Z`.
+/// Text that isn't a time comes back as it is.
+pub fn utc(text: str) -> str {
+    let at = std.time.parse_rfc3339(text) catch { _ => return text.clone() }
+    std.time.format_rfc3339(std.time.Timestamp { ns: at.ns - at.ns % 1000000000 })
+}
+
+/// How long before `now` the RFC 3339 time `text` was, in words: `about 3 hours ago`.
+pub fn ago(text: str, now: std.time.Timestamp) -> str {
+    let at = std.time.parse_rfc3339(text) catch { _ => return text.clone() }
+    let seconds = (now.ns - at.ns) / 1000000000
+    if seconds < MINUTE { return "less than a minute ago" }
+    let (count, unit) = if seconds < HOUR {
+        (seconds / MINUTE, "minute")
+    } else if seconds < DAY {
+        (seconds / HOUR, "hour")
+    } else if seconds < 30 * DAY {
+        (seconds / DAY, "day")
+    } else if seconds < 365 * DAY {
+        (seconds / (30 * DAY), "month")
+    } else {
+        (seconds / (365 * DAY), "year")
+    }
+    "about ${plural(count.to_u64(), unit)} ago"
+}
+
+/// `1 commit`, `2 commits`.
+pub fn plural(count: u64, noun: str) -> str {
+    if count == 1 { "1 $noun" } else { "$count ${noun}s" }
+}

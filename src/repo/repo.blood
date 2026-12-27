@@ -14,6 +14,11 @@ pub fn Repo.api_path(r: Repo) -> str { "repositories/${bb.api.escaped(r.workspac
 
 pub fn Repo.web_url(r: Repo) -> str { "https://${bb.HOST}/${r.full_name()}" }
 
+/// Its address for git. `protocol` is `ssh` or `https`.
+pub fn Repo.clone_url(r: Repo, protocol: str) -> str {
+    if protocol == "ssh" { "git@${bb.HOST}:${r.full_name()}.git" } else { "https://${bb.HOST}/${r.full_name()}.git" }
+}
+
 /// Reads `[HOST/]WORKSPACE/REPO` or a repository's URL.
 pub fn parse_repo(text: str) -> Repo fails { bb.Stop } {
     if text.contains("://") || text.starts_with("git@") {

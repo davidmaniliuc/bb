@@ -1,0 +1,62 @@
+namespace bb.pulls
+
+const EVERY_STATE: str = "state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED"
+
+/// The pull request a command means: a number, a URL, a branch, or the current branch's.
+pub fn find(call: bb.cli.Call) -> PullRequest needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() {
+        if call.given("repo") { fail bb.misuse("argument required when using the --repo flag") }
+        let repo = bb.repo.base_repo(call)?
+        return of_branch(repo, tracked_branch(bb.repo.current_branch()?))?
+    }
+    let wanted = call.args[0].clone()
+    if wanted.contains("://") {
+        let (repo, id) = read_url(wanted) ?? fail bb.stop("not a pull request URL: $wanted")
+        return load(repo, id)?
+    }
+    let repo = bb.repo.base_repo(call)?
+    let digits = if wanted.starts_with("#") { wanted[1..].clone() } else { wanted.clone() }
+    let id: Option<u64> = try std.num.parse_u64(digits)
+    if id is .Some(id) { return load(repo, "$id")? }
+    of_branch(repo, wanted)?
+}
+
+/// The repository and number in `https://bitbucket.org/ws/repo/pull-requests/12/...`.
+pub fn read_url(url: str) -> Option<(bb.repo.Repo, str)> {
+    let repo = bb.repo.repo_of_url(url) ?? return .None
+    let (_, after) = bb.text.cut(url, "/pull-requests/")
+    let rest = after ?? return .None
+    let digits: u64 = 0
+    while digits < rest.len() && rest.byte(digits) >= '0' && rest.byte(digits) <= '9' { digits += 1 }
+    if digits == 0 { .None } else { .Some((repo, rest[..digits].clone())) }
+}
+
+/// The remote branch `branch` pushes to, which can have another name.
+pub fn tracked_branch(branch: str) -> str needs { std.sys.Process } {
+    let merge = bb.platform.git(["config", "branch.$branch.merge"]) catch { _ => "" }
+    if merge.starts_with("refs/heads/") { merge["refs/heads/".len()..].clone() } else { branch.clone() }
+}
+
+/// The newest pull request from `branch`, or `WORKSPACE:BRANCH` for a fork's. An open one comes
+/// before the others.
+priv fn of_branch(repo: bb.repo.Repo, branch: str) -> PullRequest needs { bb.System } fails { bb.Stop } {
+    find_from(repo, branch, EVERY_STATE)? ?? fail bb.stop("no pull requests found for branch ${bb.text.quoted(branch)}")
+}
+
+pub fn find_from(repo: bb.repo.Repo, branch: str, states: str) -> Option<PullRequest> needs { bb.System } fails { bb.Stop } {
+    let (first, rest) = bb.text.cut(branch, ":")
+    let name = rest ?? branch.clone()
+    let query = bb.api.with_query("${repo.api_path()}/pullrequests?$states&pagelen=50", [
+        ("q", "source.branch.name = ${bb.api.filter_word(name)}"),
+        ("sort", "-created_on"),
+    ])
+    let newest: Option<PullRequest> = .None
+    for data in bb.api.pages(query, 200)?.items {
+        let found = PullRequest { repo: repo.clone(), data: data.clone() }
+        let owner = found.head_repo().map({ move r => r.workspace }) ?? ""
+        if owner.lower() != (if rest.is_some() { first.lower() } else { owner.lower() }) { continue }
+        if found.state() == "OPEN" { return .Some(found) }
+        if newest.is_none() { newest = .Some(found) }
+    }
+    newest
+}

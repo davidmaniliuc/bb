@@ -1,0 +1,99 @@
+namespace bb.commands.pr
+
+/// `bb pr close`: Bitbucket calls it declining, and has no way back.
+pub fn close(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let pull = bb.pulls.find(call)?
+    let name = "Pull request ${pull.label()} (${pull.title()})"
+    if pull.state() == "MERGED" {
+        bb.platform.failed("$name can't be closed because it was already merged")
+        fail bb.silent(1)
+    }
+    if pull.state() == "CLOSED" { return bb.platform.warn("$name is already closed") }
+    if call.text("comment") is .Some(text) { let _ = pull.comment(text)? }
+    let _ = bb.api.call("POST", "${pull.api_path()}/decline", .None)?
+    bb.platform.removed("Closed pull request ${pull.label()} (${pull.title()})")
+    if call.on("delete-branch") { delete_branches(pull, true)? }
+}
+
+/// The strategies `bb pr merge` offers: the flag, Bitbucket's name, and what gh says when done.
+const STRATEGIES: [(str, str, str); 3] = [
+    ("merge", "merge_commit", "Merged"),
+    ("squash", "squash", "Squashed and merged"),
+    ("rebase", "rebase_fast_forward", "Rebased and merged"),
+]
+
+pub fn merge(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let chosen: Vec<(str, str, str)> = []
+    for strategy in STRATEGIES {
+        if call.on(strategy.0) { chosen.push(strategy.clone()) }
+    }
+    if chosen.len() > 1 { fail bb.misuse("only one of --merge, --rebase, or --squash can be enabled") }
+    let pull = bb.pulls.find(call)?
+    if pull.state() == "MERGED" {
+        bb.platform.warn("Pull request ${pull.label()} was already merged")
+        if call.on("delete-branch") { delete_branches(pull, true)? }
+        return
+    }
+    if pull.state() == "CLOSED" {
+        bb.platform.failed("Pull request ${pull.label()} is not mergeable: it was declined.")
+        fail bb.silent(1)
+    }
+    if chosen.is_empty() {
+        if !bb.platform.can_prompt() { fail bb.misuse("--merge, --rebase, or --squash required when not running interactively") }
+        let answer = bb.platform.ask("What merge method would you like to use, merge, squash or rebase?", "merge")?
+        for strategy in STRATEGIES {
+            if strategy.0 == answer { chosen.push(strategy.clone()) }
+        }
+        if chosen.is_empty() { fail bb.stop("the merge method is merge, squash or rebase, not ${bb.text.quoted(answer)}") }
+        if !bb.platform.confirm("Merge pull request ${pull.label()} (${pull.title()})?", true)? { fail bb.silent(bb.EXIT_CANCEL) }
+    }
+    if call.text("match-head-commit") is .Some(expected) {
+        if pull.head_commit()? != expected.lower() { fail bb.stop("Head branch was modified. Review and try the merge again.") }
+    }
+    let (_, strategy, action) = chosen[0].clone()
+    let request: Vec<(str, std.json.Value)> = [("merge_strategy", bb.json.string(strategy))]
+    let body = bb.platform.body_flag(call, "")?
+    if call.given("subject") || body.is_some() {
+        // Bitbucket takes one message, so a missing half gets the words it would have used.
+        let subject = call.text("subject") ?? "Merged in ${pull.head()} (pull request #${pull.id()})"
+        let rest = body ?? ""
+        request.push(("message", bb.json.string(if rest.is_empty() { subject } else { "$subject\n\n$rest" })))
+    }
+    if call.on("delete-branch") { request.push(("close_source_branch", bb.json.boolean(true))) }
+    let answer = bb.api.send_json("POST", "${pull.api_path()}/merge", .Some(bb.json.object(request)))?
+    bb.api.check_status(answer, pull.label())?
+    if answer.status == 202 {
+        return bb.platform.done("Pull request ${pull.label()} will be merged by Bitbucket when its turn comes")
+    }
+    bb.platform.done("$action pull request ${pull.label()} (${pull.title()})")
+    if call.on("delete-branch") { delete_branches(pull, false)? }
+}
+
+/// Deletes the local branch and, unless Bitbucket already did, the remote one.
+priv fn delete_branches(pull: bb.pulls.PullRequest, remote_too: bool) needs { bb.System } fails { bb.Stop } {
+    let branch = pull.head()
+    let is_here = bb.platform.git_succeeds(["show-ref", "--verify", "--quiet", "refs/heads/$branch"])?
+    if is_here && is_checkout_of(pull.repo) {
+        let current = bb.repo.current_branch() catch { _ => "" }
+        let moved = ""
+        if current == branch {
+            let base = pull.base()
+            let _ = bb.platform.git(["checkout", base.clone(), "--"])?
+            moved = " and switched to branch ${bb.platform.styled(base, "36", 2)}"
+        }
+        let _ = bb.platform.git(["branch", "-D", "--end-of-options", branch.clone()])?
+        bb.platform.removed("Deleted local branch ${bb.platform.styled(branch, "36", 2)}$moved")
+    }
+    if !remote_too { return bb.platform.removed("Deleted remote branch ${bb.platform.styled(branch, "36", 2)}") }
+    if pull.is_from_fork() { return bb.platform.warn("Skipped deleting the remote branch of a pull request from fork") }
+    let answer = bb.api.send_json("DELETE", "${pull.repo.api_path()}/refs/branches/${bb.api.escaped(branch)}", .None)?
+    // Someone else may have deleted it first, which is the end the user asked for.
+    if answer.status != 404 { bb.api.check_status(answer, branch)? }
+    bb.platform.removed("Deleted remote branch ${bb.platform.styled(branch, "36", 2)}")
+}
+
+/// Whether this folder is a clone of `repo`, so that its branches are the same ones.
+priv fn is_checkout_of(repo: bb.repo.Repo) -> bool needs { std.sys.Process } {
+    let all = bb.repo.remotes() catch { _ => return false }
+    all.any({ r => r.repo.full_name().lower() == repo.full_name().lower() })
+}

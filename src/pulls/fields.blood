@@ -1,0 +1,295 @@
+namespace bb.pulls
+
+/// `p` as `--json` shows it: the wanted fields under gh's names, sorted.
+pub fn PullRequest.export(mut p: PullRequest, wanted: Vec<str>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let members: Vec<(str, std.json.Value)> = []
+    let names = wanted.clone()
+    names.sort()
+    for name in names {
+        if !members.any({ m => m.0 == name }) { members.push((name.clone(), p.field(name)?)) }
+    }
+    bb.json.object(members)
+}
+
+/// One field under its gh name. Some need another request, made only when they are asked for.
+/// Bitbucket has no labels, assignees, milestones, projects or reactions, so those are empty.
+pub fn PullRequest.field(mut p: PullRequest, name: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let is_open = p.state() == "OPEN"
+    let is_merged = p.state() == "MERGED"
+    match name {
+        "number" => bb.json.value_at(p.data, "id"),
+        "id" | "fullDatabaseId" => bb.json.string(p.id()),
+        "title" => bb.json.string(p.title()),
+        "body" => bb.json.string(p.body()),
+        "state" => bb.json.string(p.state()),
+        "url" => bb.json.string(p.web_url()),
+        "isDraft" => bb.json.boolean(p.is_draft()),
+        "closed" => bb.json.boolean(!is_open),
+        "createdAt" => time_at(p.data, "created_on"),
+        "updatedAt" => time_at(p.data, "updated_on"),
+        "closedAt" => time_at(p.data, "closed_on"),
+        "mergedAt" => if is_merged { time_at(p.data, "closed_on") } else { .Null },
+        "author" => person(bb.json.value_at(p.data, "author")),
+        "mergedBy" => if is_merged { person(bb.json.value_at(p.data, "closed_by")) } else { .Null },
+        "headRefName" => bb.json.string(p.head()),
+        "baseRefName" => bb.json.string(p.base()),
+        "headRefOid" => bb.json.string(p.head_commit()?),
+        "baseRefOid" => bb.json.string(full_hash(p.repo, bb.json.text_at(p.data, "destination.commit.hash"))?),
+        "mergeCommit" => {
+            let short = bb.json.text_at(p.data, "merge_commit.hash")
+            if short.is_empty() { .Null } else { bb.json.object([("oid", bb.json.string(full_hash(p.repo, short)?))]) }
+        },
+        "headRepository" => {
+            let from = p.head_repo() ?? return .Null
+            bb.json.object([
+                ("id", bb.json.value_at(p.data, "source.repository.uuid")),
+                ("name", bb.json.string(from.slug)),
+                ("nameWithOwner", bb.json.string(from.full_name())),
+            ])
+        },
+        "headRepositoryOwner" => {
+            let from = p.head_repo() ?? return .Null
+            bb.json.object([("login", bb.json.string(from.workspace))])
+        },
+        "isCrossRepository" => bb.json.boolean(p.is_from_fork()),
+        "additions" => bb.json.number(sum(p.diffstat()?, "lines_added")),
+        "deletions" => bb.json.number(sum(p.diffstat()?, "lines_removed")),
+        "changedFiles" => bb.json.number(p.diffstat()?.len()),
+        "files" => bb.json.array([file(entry) for entry in p.diffstat()?]),
+        "commits" => bb.json.array([commit(entry) for entry in p.commits()?]),
+        "comments" => {
+            let mine = bb.json.text_at(me()?, "uuid")
+            bb.json.array([comment(p, entry, mine) for entry in p.comments()?])
+        },
+        "reviews" | "latestReviews" => bb.json.array([review(entry) for entry in p.reviews()?]),
+        "reviewRequests" => {
+            let waiting: Vec<std.json.Value> = []
+            for user in p.awaited()? {
+                waiting.push(bb.json.object([("__typename", bb.json.string("User")), ("login", bb.json.string(login_of(user)))]))
+            }
+            bb.json.array(waiting)
+        },
+        "reviewDecision" => bb.json.string(p.decision()?),
+        "statusCheckRollup" => bb.json.array([rollup(entry) for entry in p.statuses()?]),
+        "mergeable" => bb.json.string(if is_open { p.mergeable()? } else { "UNKNOWN" }),
+        "mergeStateStatus" => {
+            if !is_open { return bb.json.string("UNKNOWN") }
+            let blocked = false
+            for check in p.merge_checks()? { blocked = blocked || bb.json.text_at(check, "blocking") == "true" }
+            bb.json.string(if blocked { "BLOCKED" } else { "CLEAN" })
+        },
+        "maintainerCanModify" => bb.json.boolean(false),
+        "autoMergeRequest" | "milestone" | "potentialMergeCommit" => .Null,
+        _ => bb.json.array([]),
+    }
+}
+
+/// The description. Lists have it under `summary` or `description`, depending on the endpoint.
+pub fn PullRequest.body(p: PullRequest) -> str {
+    let raw = bb.json.text_at(p.data, "summary.raw")
+    if raw.is_empty() { bb.json.text_at(p.data, "description") } else { raw }
+}
+
+/// The full hash of the newest commit. A pull request itself has only the first 12 digits.
+pub fn PullRequest.head_commit(p: PullRequest) -> str needs { bb.System } fails { bb.Stop } {
+    full_hash(p.head_repo() ?? p.repo.clone(), bb.json.text_at(p.data, "source.commit.hash"))?
+}
+
+priv fn full_hash(repo: bb.repo.Repo, short: str) -> str needs { bb.System } fails { bb.Stop } {
+    if short.is_empty() || short.len() >= 40 { return short.clone() }
+    bb.json.text_at(bb.api.call("GET", "${repo.api_path()}/commit/$short", .None)?, "hash")
+}
+
+pub fn PullRequest.diffstat(p: PullRequest) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    bb.api.pages("${p.api_path()}/diffstat?pagelen=500", 100000)?.items
+}
+
+pub fn PullRequest.commits(p: PullRequest) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    // Bitbucket answers the newest first, and gh the oldest.
+    let out = bb.api.pages("${p.api_path()}/commits?pagelen=100", 100000)?.items
+    out.reverse()
+    out
+}
+
+/// Every comment that wasn't deleted, the oldest first.
+pub fn PullRequest.comments(p: PullRequest) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<std.json.Value> = []
+    for entry in bb.api.pages("${p.api_path()}/comments?pagelen=100", 100000)?.items {
+        if bb.json.text_at(entry, "deleted") != "true" { out.push(entry.clone()) }
+    }
+    out
+}
+
+pub fn PullRequest.statuses(p: PullRequest) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    bb.api.pages("${p.api_path()}/statuses?pagelen=100", 100000)?.items
+}
+
+priv fn PullRequest.merge_checks(p: PullRequest) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    bb.json.list_at(bb.api.call("GET", "${p.api_path()}/mergeability/checks", .None)?, "values")
+}
+
+/// `MERGEABLE`, `CONFLICTING` or `UNKNOWN`.
+pub fn PullRequest.mergeable(p: PullRequest) -> str needs { bb.System } fails { bb.Stop } {
+    for check in p.merge_checks()? {
+        if bb.json.text_at(check, "type") == "git_mergeability_check" {
+            return match bb.json.text_at(check, "reason") {
+                "clean" => "MERGEABLE",
+                "conflicts" => "CONFLICTING",
+                _ => "UNKNOWN",
+            }
+        }
+    }
+    "UNKNOWN"
+}
+
+/// The participants who approved or asked for changes.
+pub fn PullRequest.reviews(mut p: PullRequest) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    p.complete()?
+    let out: Vec<std.json.Value> = []
+    for entry in bb.json.list_at(p.data, "participants") {
+        if !verdict(entry).is_empty() { out.push(entry.clone()) }
+    }
+    out
+}
+
+/// The reviewers who haven't given a verdict yet.
+pub fn PullRequest.awaited(mut p: PullRequest) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    let answered = [bb.json.text_at(entry, "user.uuid") for entry in p.reviews()?]
+    let out: Vec<std.json.Value> = []
+    for user in bb.json.list_at(p.data, "reviewers") {
+        if !answered.contains(bb.json.text_at(user, "uuid")) { out.push(user.clone()) }
+    }
+    out
+}
+
+/// `CHANGES_REQUESTED`, `APPROVED`, `REVIEW_REQUIRED`, or nothing when nobody was asked.
+pub fn PullRequest.decision(mut p: PullRequest) -> str needs { bb.System } fails { bb.Stop } {
+    let given = [verdict(entry) for entry in p.reviews()?]
+    if given.contains("CHANGES_REQUESTED") { return "CHANGES_REQUESTED" }
+    if !p.awaited()?.is_empty() { return "REVIEW_REQUIRED" }
+    if given.is_empty() { "" } else { "APPROVED" }
+}
+
+/// `APPROVED`, `CHANGES_REQUESTED`, or empty for a participant who only took part.
+pub fn verdict(participant: std.json.Value) -> str {
+    let state = bb.json.text_at(participant, "state")
+    if state == "changes_requested" { return "CHANGES_REQUESTED" }
+    if state == "approved" || bb.json.text_at(participant, "approved") == "true" { "APPROVED" } else { "" }
+}
+
+priv fn time_at(value: std.json.Value, path: str) -> std.json.Value {
+    let text = bb.json.text_at(value, path)
+    if text.is_empty() { .Null } else { bb.json.string(bb.text.utc(text)) }
+}
+
+priv fn person(user: std.json.Value) -> std.json.Value {
+    if user is .Null { return .Null }
+    bb.json.object([
+        ("id", bb.json.string(bb.json.text_at(user, "uuid"))),
+        ("is_bot", bb.json.boolean(bb.json.text_at(user, "type") is "app_user" | "team")),
+        ("login", bb.json.string(login_of(user))),
+        ("name", bb.json.string(bb.json.text_at(user, "display_name"))),
+    ])
+}
+
+/// The total of a number that every entry has.
+pub fn sum(entries: Vec<std.json.Value>, key: str) -> u64 {
+    let total: u64 = 0
+    for entry in entries { total += std.num.parse_u64(bb.json.text_at(entry, key)) ?? 0 }
+    total
+}
+
+/// The path a diffstat entry is about. A deleted file only has an old one.
+pub fn path_of(entry: std.json.Value) -> str {
+    let path = bb.json.text_at(entry, "new.path")
+    if path.is_empty() { bb.json.text_at(entry, "old.path") } else { path }
+}
+
+priv fn file(entry: std.json.Value) -> std.json.Value {
+    let kind = match bb.json.text_at(entry, "status") {
+        "added" => "ADDED",
+        "removed" => "DELETED",
+        "renamed" => "RENAMED",
+        _ => "MODIFIED",
+    }
+    bb.json.object([
+        ("path", bb.json.string(path_of(entry))),
+        ("additions", bb.json.value_at(entry, "lines_added")),
+        ("deletions", bb.json.value_at(entry, "lines_removed")),
+        ("changeType", bb.json.string(kind)),
+    ])
+}
+
+/// Bitbucket gives a commit one date, so both of gh's hold it.
+priv fn commit(entry: std.json.Value) -> std.json.Value {
+    let (headline, body) = bb.text.cut(bb.json.text_at(entry, "message"), "\n")
+    let (name, email) = bb.text.cut(bb.json.text_at(entry, "author.raw"), " <")
+    let user = bb.json.value_at(entry, "author.user")
+    bb.json.object([
+        ("authoredDate", time_at(entry, "date")),
+        ("authors", bb.json.array([bb.json.object([
+            ("email", bb.json.string((email ?? "").replace(">", ""))),
+            ("id", bb.json.string(bb.json.text_at(user, "uuid"))),
+            ("login", bb.json.string(login_of(user))),
+            ("name", bb.json.string(name)),
+        ])])),
+        ("committedDate", time_at(entry, "date")),
+        ("messageBody", bb.json.string((body ?? "").trim())),
+        ("messageHeadline", bb.json.string(headline)),
+        ("oid", bb.json.value_at(entry, "hash")),
+    ])
+}
+
+priv fn comment(p: PullRequest, entry: std.json.Value, mine: str) -> std.json.Value {
+    bb.json.object([
+        ("id", bb.json.string(bb.json.text_at(entry, "id"))),
+        ("author", bb.json.object([("login", bb.json.string(login_of(bb.json.value_at(entry, "user"))))])),
+        ("authorAssociation", bb.json.string("NONE")),
+        ("body", bb.json.string(bb.json.text_at(entry, "content.raw"))),
+        ("createdAt", time_at(entry, "created_on")),
+        ("includesCreatedEdit", bb.json.boolean(is_edited(entry))),
+        ("isMinimized", bb.json.boolean(false)),
+        ("minimizedReason", bb.json.string("")),
+        ("reactionGroups", bb.json.array([])),
+        ("url", bb.json.string(comment_url(p, entry))),
+        ("viewerDidAuthor", bb.json.boolean(bb.json.text_at(entry, "user.uuid") == mine)),
+    ])
+}
+
+pub fn is_edited(comment: std.json.Value) -> bool {
+    let updated = bb.json.text_at(comment, "updated_on")
+    !updated.is_empty() && bb.text.utc(updated) != bb.text.utc(bb.json.text_at(comment, "created_on"))
+}
+
+priv fn review(entry: std.json.Value) -> std.json.Value {
+    bb.json.object([
+        ("id", bb.json.string(bb.json.text_at(entry, "user.uuid"))),
+        ("author", bb.json.object([("login", bb.json.string(login_of(bb.json.value_at(entry, "user"))))])),
+        ("authorAssociation", bb.json.string("NONE")),
+        ("body", bb.json.string("")),
+        ("submittedAt", time_at(entry, "participated_on")),
+        ("includesCreatedEdit", bb.json.boolean(false)),
+        ("reactionGroups", bb.json.array([])),
+        ("state", bb.json.string(verdict(entry))),
+    ])
+}
+
+priv fn rollup(entry: std.json.Value) -> std.json.Value {
+    bb.json.object([
+        ("__typename", bb.json.string("StatusContext")),
+        ("context", bb.json.string(bb.json.text_at(entry, "name"))),
+        ("startedAt", time_at(entry, "created_on")),
+        ("state", bb.json.string(check_state(entry))),
+        ("targetUrl", bb.json.string(bb.json.text_at(entry, "url"))),
+    ])
+}
+
+/// A build status in gh's words.
+pub fn check_state(status: std.json.Value) -> str {
+    match bb.json.text_at(status, "state") {
+        "SUCCESSFUL" => "SUCCESS",
+        "FAILED" => "FAILURE",
+        "STOPPED" => "CANCELLED",
+        _ => "PENDING",
+    }
+}

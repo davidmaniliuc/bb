@@ -1,0 +1,75 @@
+namespace bb.commands.pr
+
+const PER_GROUP: u64 = 10
+
+pub fn status(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let repo = bb.repo.base_repo(call)?
+    let mine = open_ones(repo, "author")?
+    let to_review = open_ones(repo, "reviewers")?
+    let branch = if call.given("repo") { "" } else { bb.repo.current_branch() catch { _ => "" } }
+    let current: Vec<bb.pulls.PullRequest> = []
+    if !branch.is_empty() && bb.pulls.find_from(repo, bb.pulls.tracked_branch(branch), bb.pulls.EVERY_STATE)? is .Some(pull) { current.push(pull) }
+    if wanted is .Some(fields) {
+        let now: std.json.Value = if current.is_empty() { .Null } else { exported(current, fields)?[0].clone() }
+        return bb.output.print_json(bb.json.object([
+            ("createdBy", bb.json.array(exported(mine, fields)?)),
+            ("currentBranch", now),
+            ("needsReview", bb.json.array(exported(to_review, fields)?)),
+        ]), call)?
+    }
+    bb.platform.print("\nRelevant pull requests in ${repo.full_name()}\n\n")?
+    if !call.given("repo") {
+        let nothing = if branch.is_empty() { "There is no current branch" } else { "There is no pull request associated with ${bb.platform.styled("[$branch]", "36", 1)}" }
+        show_group("Current branch", current, nothing, call)?
+    }
+    show_group("Created by you", mine, "You have no open pull requests", call)?
+    show_group("Requesting a code review from you", to_review, "You have no pull requests to review", call)?
+}
+
+/// The open pull requests where the logged-in user is the `role`.
+priv fn open_ones(repo: bb.repo.Repo, role: str) -> Vec<bb.pulls.PullRequest> needs { bb.System } fails { bb.Stop } {
+    let path = bb.api.with_query("${repo.api_path()}/pullrequests", [("state", "OPEN"), ("sort", "-created_on"), ("pagelen", "$PER_GROUP"), ("q", bb.pulls.person_filter(role, "@me")?)])
+    [bb.pulls.PullRequest { repo: repo.clone(), data: data.clone() } for data in bb.api.pages(path, PER_GROUP)?.items]
+}
+
+priv fn exported(pulls: Vec<bb.pulls.PullRequest>, fields: Vec<str>) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<std.json.Value> = []
+    for pull in pulls {
+        let one = pull.clone()
+        out.push(one.export(fields)?)
+    }
+    out
+}
+
+priv fn show_group(heading: str, pulls: Vec<bb.pulls.PullRequest>, nothing: str, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let out = "${bb.platform.styled(heading, "1", 1)}\n"
+    if pulls.is_empty() { out.push("  $nothing\n") }
+    for found in pulls {
+        let pull = found.clone()
+        out.push("  ${bb.platform.styled("#${pull.id()}", pull.state_style(), 1)}  ${bb.text.shorten(bb.text.one_line(pull.title()), 50)} ${bb.platform.styled("[${pull.head_label()}]", "36", 1)}")
+        if pull.state() == "OPEN" {
+            let notes: Vec<str> = []
+            let checks = checks_summary(read_checks(pull)?)
+            if !checks.is_empty() { notes.push(checks) }
+            match pull.decision()? {
+                "CHANGES_REQUESTED" => notes.push(bb.platform.styled("+ Changes requested", "31", 1)),
+                "REVIEW_REQUIRED" => notes.push(bb.platform.styled("- Review required", "33", 1)),
+                "APPROVED" => notes.push(bb.platform.styled("✓ Approved", "32", 1)),
+                _ => {},
+            }
+            if call.on("conflict-status") {
+                notes.push(match pull.mergeable()? {
+                    "MERGEABLE" => bb.platform.styled("✓ No merge conflicts", "32", 1),
+                    "CONFLICTING" => bb.platform.styled("× Merge conflicts", "31", 1),
+                    _ => bb.platform.styled("! Merge conflict status unknown", "33", 1),
+                })
+            }
+            if !notes.is_empty() { out.push("\n  ${std.text.join(notes, " ")}") }
+        } else {
+            out.push(" - ${bb.platform.styled(if pull.state() == "MERGED" { "Merged" } else { "Closed" }, pull.state_style(), 1)}")
+        }
+        out.push("\n")
+    }
+    bb.platform.print("$out\n")?
+}

@@ -16,3 +16,8 @@ pub fn git_attached(args: Vec<str>) needs { std.sys.Process } fails { bb.Stop } 
     let ran = std.sys.Process.run_status(command) catch { e => fail bb.io_stop(e) }
     if !(ran.status is .Code(0)) { fail bb.silent(1) }
 }
+
+/// Whether a git command that answers with its exit status said yes.
+pub fn git_succeeds(args: Vec<str>) -> bool needs { std.sys.Process } fails { bb.Stop } {
+    run("git", args, "")?.code == 0
+}

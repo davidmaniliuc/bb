@@ -1,0 +1,31 @@
+namespace bb.platform
+
+/// The text to use for a body: `--body`, else `--body-file`, else what the user writes in an
+/// editor when `--editor` was given. `.None` when none of them was.
+pub fn body_flag(call: bb.cli.Call, start: str) -> Option<str> needs { bb.System } fails { bb.Stop } {
+    if call.given("body") && call.given("body-file") { fail bb.misuse("specify only one of `--body` or `--body-file`") }
+    if call.text("body") is .Some(text) { return .Some(text) }
+    if call.text("body-file") is .Some(path) { return .Some(read_text_file(path)?) }
+    if call.on("editor") { return .Some(edit_text(start)?) }
+    .None
+}
+
+/// Lets the user edit `start` in git's editor and answers the result. Git runs the editor, so
+/// its own rules for choosing and quoting one apply on every system.
+pub fn edit_text(start: str) -> str needs { bb.System } fails { bb.Stop } {
+    if !can_prompt() { fail bb.misuse("--editor or enabled prompt for editor configuration are not supported in non-tty mode") }
+    let folder = std.r#test.TempDir.with_prefix("bb-edit") catch { e => fail bb.io_stop(e) }
+    let path = std.path.join(folder.path(), "BODY.md")
+    let text = try {
+        std.sys.write_text(path, start) catch { e => fail bb.io_stop(e) }
+        git_attached(["-c", "alias.bb-edit=!f() { eval \"$$(git var GIT_EDITOR) \\\"\\$$1\\\"\"; }; f", "bb-edit", path.clone()])?
+        read_text_file(path)?
+    } catch {
+        e => {
+            std.r#test.TempDir.close(move folder) catch { _ => {} }
+            fail e
+        },
+    }
+    std.r#test.TempDir.close(move folder) catch { _ => {} }
+    text.trim()
+}

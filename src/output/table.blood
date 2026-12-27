@@ -2,41 +2,57 @@ namespace bb.output
 
 pub struct Table {
     headers: Vec<str>
-    rows: Vec<Vec<str>> = []
+    rows: Vec<Vec<Cell>> = []
+}
+
+/// `style` is an ANSI style, such as `32` for green, used only where colors show.
+pub struct Cell {
+    text: str
+    style: str = ""
+}
+
+pub fn plain(text: str) -> Cell { Cell { text: text.clone() } }
+
+/// A time: how long ago it was for people, exact for programs.
+pub fn time_cell(text: str) -> Cell needs { std.sys.Clock, std.sys.Stdio } {
+    let shown = if std.sys.Stdio.is_tty(1) { bb.text.ago(text, std.sys.Clock.wall()) } else { bb.text.utc(text) }
+    Cell { text: shown, style: "90" }
 }
 
 /// The rows for people (headers, aligned columns, cut to `width`) or, without a width, for
-/// programs: tabs between cells, no headers, nothing cut.
-pub fn Table.render(t: Table, width: Option<u64>) -> str {
+/// programs: tabs between cells, no headers, nothing cut. `colored` turns the cells' styles on.
+pub fn Table.render(t: Table, width: Option<u64>, colored: bool) -> str {
     let out = ""
     let .Some(available) = width else {
         for row in t.rows {
-            out.push(std.text.join([cell.replace("\n", " ") for cell in row], "\t"))
+            out.push(std.text.join([paint(cell.text.replace("\n", " "), cell.style, colored) for cell in row], "\t"))
             out.push("\n")
         }
         return out
     }
     let widths: Vec<u64> = [h.str_width() for h in t.headers]
     for row in t.rows {
-        for i in 0..row.len() { widths[i] = std.num.max(widths[i], row[i].str_width()) }
+        for i in 0..row.len() { widths[i] = std.num.max(widths[i], row[i].text.str_width()) }
     }
     shrink(mut widths, available)
-    let lines: Vec<Vec<str>> = [[h.upper() for h in t.headers]]
+    let lines: Vec<Vec<Cell>> = [[plain(h.upper()) for h in t.headers]]
     for row in t.rows { lines.push(row.clone()) }
     for line in lines {
-        let shown = ""
         for i in 0..line.len() {
-            let cell = bb.text.shorten(line[i].replace("\n", " "), widths[i])
+            let cell = bb.text.shorten(line[i].text.replace("\n", " "), widths[i])
             let gap = widths[i] - cell.str_width()
-            shown.push(cell)
-            if i + 1 < line.len() {
-                for _ in 0..gap + 2 { shown.push(" ") }
+            out.push(paint(cell, line[i].style, colored))
+            if line[i + 1..].any({ c => !c.text.is_empty() }) {
+                for _ in 0..gap + 2 { out.push(" ") }
             }
         }
-        out.push(shown.trim())
         out.push("\n")
     }
     out
+}
+
+priv fn paint(text: str, style: str, colored: bool) -> str {
+    if colored && !style.is_empty() && !text.is_empty() { "\u{1b}[${style}m$text\u{1b}[0m" } else { text.clone() }
 }
 
 /// Takes cells from the widest column until the row fits.
@@ -55,6 +71,7 @@ priv fn shrink(mut widths: Vec<u64>, available: u64) {
 }
 
 /// Prints `table` for whoever reads stdout: a person at a terminal, or a program.
-pub fn print_table(table: Table) needs { std.sys.Stdio, std.sys.Tty } fails { bb.Stop } {
-    bb.platform.print(table.render(if std.sys.Stdio.is_tty(1) { .Some(bb.platform.terminal_width()) } else { .None }))?
+pub fn print_table(table: Table) needs { bb.System } fails { bb.Stop } {
+    let width: Option<u64> = if std.sys.Stdio.is_tty(1) { .Some(bb.platform.terminal_width()) } else { .None }
+    bb.platform.print(table.render(width, bb.platform.color_on(1)))?
 }

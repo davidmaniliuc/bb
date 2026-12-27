@@ -1,0 +1,49 @@
+namespace bb.pulls
+
+/// The logged-in user.
+pub fn me() -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    bb.api.call("GET", "user", .None)?
+}
+
+/// A condition of Bitbucket's filter language: `field` is the person `who`, given as `@me`, a
+/// UUID in braces, or a nickname.
+pub fn person_filter(field: str, who: str) -> str needs { bb.System } fails { bb.Stop } {
+    if who == "@me" { return "$field.uuid = ${bb.api.filter_word(bb.json.text_at(me()?, "uuid"))}" }
+    if who.starts_with("{") { return "$field.uuid = ${bb.api.filter_word(who)}" }
+    "$field.nickname = ${bb.api.filter_word(who)}"
+}
+
+/// The UUIDs of `names`, each `@me`, a UUID in braces, an Atlassian account ID, a nickname or a
+/// full name of a member of `workspace`.
+pub fn find_people(workspace: str, names: Vec<str>) -> Vec<str> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<str> = []
+    let members: Option<Vec<std.json.Value>> = .None
+    for name in names {
+        if name == "@me" {
+            out.push(bb.json.text_at(me()?, "uuid"))
+            continue
+        }
+        if name.starts_with("{") {
+            out.push(name.clone())
+            continue
+        }
+        if members.is_none() {
+            members = .Some(bb.api.pages("workspaces/${bb.api.escaped(workspace)}/members?pagelen=100", 10000)?.items)
+        }
+        let found: Vec<str> = []
+        for member in members.clone() ?? [] {
+            for key in ["nickname", "display_name", "account_id"] {
+                if bb.json.text_at(member, "user.$key").lower() == name.lower() {
+                    let uuid = bb.json.text_at(member, "user.uuid")
+                    if !found.contains(uuid) { found.push(uuid) }
+                }
+            }
+        }
+        if found.is_empty() { fail bb.stop("${bb.text.quoted(name)} isn't a member of $workspace") }
+        if found.len() > 1 {
+            fail bb.stop("$workspace has ${found.len()} members called ${bb.text.quoted(name)}; use one of these instead: ${std.text.join(found, ", ")}")
+        }
+        out.push(found[0].clone())
+    }
+    out
+}

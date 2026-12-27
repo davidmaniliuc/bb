@@ -1,0 +1,47 @@
+namespace bb.commands.pr
+
+pub fn diff(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let color = call.text("color") ?? "auto"
+    if !(color is "always" | "never" | "auto") {
+        fail bb.misuse("invalid argument ${bb.text.quoted(color)} for \"--color\" flag: valid values are {always|never|auto}")
+    }
+    let pull = bb.pulls.find(call)?
+    if call.on("web") { return bb.platform.open_browser("${pull.web_url()}/diff")? }
+    if call.on("name-only") {
+        for entry in pull.diffstat()? { bb.platform.print("${bb.pulls.path_of(entry)}\n")? }
+        return
+    }
+    let kind = if call.on("patch") { "patch" } else { "diff" }
+    let url = bb.api.url("${pull.api_path()}/$kind")?
+    let response = bb.api.send(bb.api.Request { url: url.clone() }, bb.account.credential()?)?
+    bb.api.check_status(response, url)?
+    let raw = response.body.view_of()
+    let is_raw = call.on("allow-escape-sequences")
+    let colored = color == "always" || (color == "auto" && bb.platform.color_on(1))
+    if !colored && (is_raw || !std.sys.Stdio.is_tty(1)) {
+        if !is_raw && response.body.view_of().any({ b => b == 27 }) {
+            fail bb.stop("the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway")
+        }
+        return bb.platform.print_bytes(raw)?
+    }
+    let text = std.text.from_utf8_lossy(raw)
+    let shown = if is_raw { text } else { text.replace("\u{1b}", "^[") }
+    bb.platform.print(if colored { color_diff(shown) } else { shown })?
+}
+
+pub fn color_diff(text: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        let style = if ["+++", "---", "diff", "index"].any({ start => line.starts_with(start) }) {
+            "1;37"
+        } else if line.starts_with("+") {
+            "32"
+        } else if line.starts_with("-") {
+            "31"
+        } else {
+            ""
+        }
+        out.push(if style.is_empty() { "$line\n" } else { "\u{1b}[${style}m$line\u{1b}[m\n" })
+    }
+    out
+}

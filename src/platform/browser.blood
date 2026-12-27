@@ -1,0 +1,23 @@
+namespace bb.platform
+
+/// Opens `url` in the user's browser: BB_BROWSER, then BROWSER, then the system's own.
+pub fn open_browser(url: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { bb.Stop } {
+    if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Opening $url in your browser.") }
+    let chosen = std.sys.Env.var_non_empty("BB_BROWSER") ?? std.sys.Env.var("BROWSER") ?? ""
+    let words: Vec<str> = []
+    for word in chosen.split(" ") {
+        if !word.is_empty() { words.push(word.clone()) }
+    }
+    if words.is_empty() {
+        words = match std.os.target() {
+            .MacOs => ["open"],
+            // Unlike `cmd /c start`, this passes `&` in an address through untouched.
+            .Windows => ["rundll32", "url.dll,FileProtocolHandler"],
+            _ => ["xdg-open"],
+        }
+    }
+    let args = words.slice(1, words.len())
+    args.push(url.clone())
+    let ran = run(words[0], args, "")?
+    if ran.code != 0 { fail bb.stop("couldn't open the browser: ${ran.err.trim()}") }
+}

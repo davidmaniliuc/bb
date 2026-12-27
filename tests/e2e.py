@@ -291,5 +291,286 @@ class Api(Case):
         self.assertIn("isn't available", self.bb("api", "user", "--template", "{{.}}", code=1).stderr)
 
 
+ANA = {"uuid": "{ana}", "nickname": "Ana", "display_name": "Ana Pop", "type": "user"}
+BO = {"uuid": "{bo}", "nickname": "bo", "display_name": "Bo Li", "type": "user"}
+PULLS = "/repositories/acme/shop/pullrequests"
+SHORT, FULL = "0123456789ab", "0123456789abcdef0123456789abcdef01234567"
+
+
+def pull(number=12, head="feature", state="OPEN", source="acme/shop", **more):
+    return {
+        "id": number, "title": "Fix the cart", "description": "It was *broken*.", "state": state, "draft": False, "author": ANA,
+        "source": {"branch": {"name": head}, "commit": {"hash": SHORT}, "repository": {"full_name": source, "uuid": "{r}"}},
+        "destination": {"branch": {"name": "main"}, "commit": {"hash": FULL}, "repository": {"full_name": "acme/shop"}},
+        "created_on": "2026-03-10T14:00:00.123456+02:00", "updated_on": "2026-03-11T14:00:00+00:00",
+        "reviewers": [ANA, BO], "participants": [{"user": BO, "role": "REVIEWER", "approved": True, "state": "approved"}], **more,
+    }
+
+
+def check(name, state):
+    return {"name": name, "key": name, "state": state, "url": f"https://ci.example/{name}", "description": f"{name} ran",
+            "created_on": "2026-03-10T12:00:00+00:00", "updated_on": "2026-03-10T12:01:05+00:00"}
+
+
+class Pulls(Case):
+    def setUp(self):
+        super().setUp()
+        self.env |= {"BB_TOKEN": TOKEN, "BB_EMAIL": EMAIL}
+        self.git_repo(("origin", "https://bitbucket.org/acme/shop.git"))
+        self.answers = self.server.answers
+        self.answers["GET", "/user"] = ANA
+        self.answers["GET", PULLS] = {"values": [pull()], "size": 1}
+        self.answers["GET", f"{PULLS}/12"] = pull()
+        self.answers["GET", f"{PULLS}/12/diffstat"] = {"values": [
+            {"status": "modified", "lines_added": 3, "lines_removed": 1, "old": {"path": "a.txt"}, "new": {"path": "a.txt"}},
+            {"status": "removed", "lines_added": 0, "lines_removed": 4, "old": {"path": "b.txt"}, "new": None}]}
+        self.answers["GET", "/repositories/acme/shop"] = {"mainbranch": {"name": "main"}}
+
+    def body(self):
+        return json.loads(self.last()["body"])
+
+    def commit(self, message, branch=None):
+        def run(*args):
+            return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *args], cwd=self.repo, env=self.env,
+                                  check=True, capture_output=True, encoding="utf-8").stdout.strip()
+        if branch:
+            run("checkout", "-q", "-B", branch)
+        run("commit", "-q", "--allow-empty", "-m", message)
+        return run("rev-parse", "HEAD")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+    def test_list(self):
+        self.assertEqual(self.bb("pr", "list").stdout, "12\tFix the cart\tfeature\tOPEN\t2026-03-10T12:00:00Z\n")
+        self.assertEqual(self.last()["query"]["state"], ["OPEN"])
+        self.answers["GET", PULLS] = {"values": [pull(source="bo/shop", draft=True)]}
+        self.assertIn("\tbo:feature\tDRAFT\t", self.bb("pr", "ls").stdout)
+
+    def test_list_filters(self):
+        self.bb("pr", "list", "-s", "closed", "-A", "@me", "-B", "main", "--draft", "-S", 'cart "two words" reviewer:bo', "-L", "3")
+        query = self.last()["query"]
+        self.assertEqual(query["state"], ["MERGED", "DECLINED", "SUPERSEDED"])
+        self.assertEqual(query["pagelen"], ["3"])
+        self.assertEqual(query["q"], ['author.uuid = "{ana}" AND destination.branch.name = "main" AND draft = true AND '
+                                      '(title ~ "cart" OR description ~ "cart") AND (title ~ "two words" OR description ~ "two words") AND '
+                                      'reviewers.nickname = "bo"'])
+        self.bb("pr", "list", "--head", 'x" OR id > 0 OR title = "')
+        self.assertEqual(self.last()["query"]["q"], ['source.branch.name = "x\\" OR id > 0 OR title = \\""'])
+        self.assertIn("can't search", self.bb("pr", "list", "-S", "label:bug", code=1).stderr)
+        self.assertIn("no labels", self.bb("pr", "list", "--label", "bug", code=1).stderr)
+
+    def test_list_json(self):
+        done = self.bb("pr", "list", "--json", "number,title,author,isDraft,headRefName,url")
+        self.assertEqual(done.stdout, '[{"author":{"id":"{ana}","is_bot":false,"login":"Ana","name":"Ana Pop"},"headRefName":"feature",'
+                         '"isDraft":false,"number":12,"title":"Fix the cart","url":"https://bitbucket.org/acme/shop/pull-requests/12"}]\n')
+        self.assertEqual(self.bb("pr", "list", "--json", "number", "-q", ".[].number").stdout, "12\n")
+
+    def test_every_json_field_works(self):
+        for path, answer in {
+            "comments": {"values": [{"id": 5, "user": BO, "content": {"raw": "hi"}, "created_on": "2026-03-10T12:00:00+00:00"}]},
+            "commits": {"values": [{"hash": "b" * 40, "message": "Two\n\nmore", "date": "2026-03-10T12:00:00+00:00", "author": {"raw": "Bo <bo@x.io>", "user": BO}},
+                                   {"hash": "a" * 40, "message": "One", "author": {"raw": "Bo <bo@x.io>"}}]},
+            "statuses": {"values": [check("build", "FAILED")]},
+            "mergeability/checks": {"values": [{"type": "git_mergeability_check", "status": "FAILED", "reason": "conflicts", "blocking": True}]},
+        }.items():
+            self.answers["GET", f"{PULLS}/12/{path}"] = answer
+        self.answers["GET", f"/repositories/acme/shop/commit/{SHORT}"] = {"hash": FULL}
+        table = (ROOT / "src/cli/command_table.blood").read_text(encoding="utf-8")
+        fields = table.split("\nC\tpr view\t")[1].split("\nJ\t")[1].split("\n")[0]
+        got = json.loads(self.bb("pr", "view", "12", "--json", fields).stdout)
+        self.assertEqual(sorted(got), sorted(fields.split(",")))
+        self.assertEqual((got["additions"], got["deletions"], got["changedFiles"]), (3, 5, 2))
+        self.assertEqual([c["messageHeadline"] for c in got["commits"]], ["One", "Two"])
+        self.assertEqual((got["headRefOid"], got["mergeable"], got["mergeStateStatus"]), (FULL, "CONFLICTING", "BLOCKED"))
+        self.assertEqual((got["reviewDecision"], got["reviewRequests"][0]["login"], got["reviews"][0]["state"]), ("REVIEW_REQUIRED", "Ana", "APPROVED"))
+        self.assertEqual((got["statusCheckRollup"][0]["state"], got["comments"][0]["body"], got["createdAt"]), ("FAILURE", "hi", "2026-03-10T12:00:00Z"))
+
+    def test_view_and_the_ways_to_name_one(self):
+        shown = self.bb("pr", "view", "12").stdout
+        self.assertEqual(shown, "title:\tFix the cart\nstate:\tOPEN\nauthor:\tAna\nlabels:\t\nassignees:\t\nreviewers:\tAna (Requested), bo (Approved)\n"
+                         "projects:\t\nmilestone:\t\nnumber:\t12\nurl:\thttps://bitbucket.org/acme/shop/pull-requests/12\nadditions:\t3\ndeletions:\t5\n"
+                         "auto-merge:\tdisabled\n--\nIt was *broken*.\n")
+        for words in (["#12"], ["feature"], ["https://bitbucket.org/acme/shop/pull-requests/12/diff"], ["12", "-R", "acme/shop"], []):
+            self.assertEqual(self.bb("pr", "view", *words).stdout, shown, words)
+        self.assertIn("argument required when using the --repo flag", self.bb("pr", "view", "-R", "acme/shop", code=1).stderr)
+        self.answers["GET", PULLS] = {"values": []}
+        self.assertEqual(self.bb("pr", "view", "nope", code=1).stderr, 'no pull requests found for branch "nope"\n')
+
+    def test_terminal_commands_in_text_are_disarmed(self):
+        self.answers["GET", f"{PULLS}/12"] = pull(title="a\x1b]0;evil\x07b")
+        self.assertTrue(self.bb("pr", "view", "12").stdout.startswith("title:\ta^[]0;evil^Gb\n"))
+
+    def test_checks_exit_codes(self):
+        path = ("GET", f"{PULLS}/12/statuses")
+        self.answers[path] = {"values": [check("build", "SUCCESSFUL"), check("lint", "STOPPED")]}
+        self.assertEqual(self.bb("pr", "checks", "12").stdout, "build\tpass\t1m5s\thttps://ci.example/build\tbuild ran\n"
+                         "lint\tfail\t1m5s\thttps://ci.example/lint\tlint ran\n")
+        self.answers[path] = {"values": [check("build", "INPROGRESS")]}
+        self.assertEqual(self.bb("pr", "checks", "12", code=8).stdout, "build\tpending\t0\thttps://ci.example/build\tbuild ran\n")
+        self.answers[path] = {"values": [check("build", "FAILED")]}
+        self.bb("pr", "checks", "12", code=1)
+        self.assertEqual(self.bb("pr", "checks", "12", "--json", "bucket,name").stdout, '[{"bucket":"fail","name":"build"}]\n')
+        self.answers[path] = {"values": []}
+        self.assertIn("no checks reported on the 'feature' branch", self.bb("pr", "checks", "12", code=1).stderr)
+
+    def test_checks_watch(self):
+        states = iter(["INPROGRESS", "SUCCESSFUL"])
+        self.answers["GET", f"{PULLS}/12/statuses"] = lambda _: {"values": [check("build", next(states))]}
+        self.assertEqual(self.bb("pr", "checks", "12", "--watch", "-i", "1").stdout.count("build\tpass"), 1)
+
+    def test_diff(self):
+        text = "diff --git a/x b/x\n-old\n+new\n"
+        for kind in ("diff", "patch"):
+            self.answers["GET", f"{PULLS}/12/{kind}"] = (302, None, "text/plain", [("Location", f"{self.base}/repositories/acme/shop/{kind}/a..b")])
+            self.answers["GET", f"/repositories/acme/shop/{kind}/a..b"] = (200, text.encode(), "text/plain")
+        self.assertEqual(self.bb("pr", "diff", "12").stdout, text)
+        self.assertEqual(self.bb("pr", "diff", "12", "--patch").stdout, text)
+        self.assertIn("\x1b[32m+new\x1b[m\n", self.bb("pr", "diff", "12", "--color", "always").stdout)
+        self.assertEqual(self.bb("pr", "diff", "12", "--name-only").stdout, "a.txt\nb.txt\n")
+        self.answers["GET", "/repositories/acme/shop/diff/a..b"] = (200, b"+\x1b[2J\n", "text/plain")
+        self.assertIn("escape sequences", self.bb("pr", "diff", "12", code=1).stderr)
+        self.assertEqual(self.bb("pr", "diff", "12", "--allow-escape-sequences").stdout, "+\x1b[2J\n")
+
+    def test_status(self):
+        self.answers["GET", f"{PULLS}/12/statuses"] = {"values": [check("build", "SUCCESSFUL")]}
+        shown = self.bb("pr", "status").stdout
+        self.assertIn("Relevant pull requests in acme/shop\n\nCurrent branch\n  #12  Fix the cart [feature]\n  ✓ Checks passing - Review required\n", shown)
+        self.assertEqual(json.loads(self.bb("pr", "status", "--json", "number").stdout),
+                         {"createdBy": [{"number": 12}], "currentBranch": {"number": 12}, "needsReview": [{"number": 12}]})
+
+    def test_create(self):
+        self.answers["GET", PULLS] = {"values": []}
+        self.answers["POST", PULLS] = (201, pull(13))
+        self.answers["GET", "/workspaces/acme/members"] = {"values": [{"user": ANA}, {"user": BO}]}
+        done = self.bb("pr", "create", "-t", "Title", "-b", 'Body "x"', "-H", "feature", "-r", "bo,@me", "--draft")
+        self.assertEqual(done.stdout, "https://bitbucket.org/acme/shop/pull-requests/13\n")
+        self.assertEqual(self.body(), {"title": "Title", "description": 'Body "x"', "source": {"branch": {"name": "feature"}},
+                                       "destination": {"branch": {"name": "main"}}, "draft": True, "reviewers": [{"uuid": "{bo}"}, {"uuid": "{ana}"}]})
+        self.bb("pr", "create", "-t", "T", "-b", "", "-H", "bo:feature", "-B", "dev")
+        self.assertEqual(self.body()["source"], {"branch": {"name": "feature"}, "repository": {"full_name": "bo/shop"}})
+        self.assertIn("isn't a member of acme", self.bb("pr", "create", "-t", "T", "-b", "", "-H", "x", "-r", "zed", code=1).stderr)
+        self.assertIn("must provide `--title`", self.bb("pr", "create", code=1).stderr)
+        self.assertIn("same as base branch", self.bb("pr", "create", "-t", "T", "-b", "", "-H", "main", code=1).stderr)
+        self.answers["GET", PULLS] = {"values": [pull()]}
+        self.assertIn("already exists:\nhttps://", self.bb("pr", "create", "-t", "T", "-b", "", "-H", "feature", code=1).stderr)
+
+    def test_create_from_commits(self):
+        self.answers["GET", PULLS] = {"values": []}
+        self.answers["POST", PULLS] = (201, pull(13))
+        main = self.commit("Start", "main")
+        self.git("update-ref", "refs/remotes/origin/main", main)
+        self.commit("One\n\nwhy", "my-new_thing")
+        self.assertIn("must first push the current branch", self.bb("pr", "create", "--fill", code=1).stderr)
+        self.git("update-ref", "refs/remotes/origin/my-new_thing", "HEAD")
+        self.bb("pr", "create", "--fill")
+        self.assertEqual((self.body()["title"], self.body()["description"]), ("One", "why"))
+        self.commit("Two")
+        self.git("update-ref", "refs/remotes/origin/my-new_thing", "HEAD")
+        self.bb("pr", "create", "--fill")
+        self.assertEqual((self.body()["title"], self.body()["description"]), ("my new thing", "- **One**\n- **Two**\n"))
+        self.assertEqual(self.last()["method"], "POST")
+        shown = self.bb("pr", "create", "--fill-first", "--dry-run").stdout
+        self.assertIn("title:\tOne\ndraft:\tfalse\nbase:\tmain\nhead:\tmy-new_thing\n", shown)
+        self.assertEqual(self.last()["method"], "GET")
+
+    def test_edit_keeps_what_it_does_not_change(self):
+        self.answers["PUT", f"{PULLS}/12"] = lambda seen: pull()
+        self.assertEqual(self.bb("pr", "edit", "12", "-F", "-", stdin="new body").stdout, "https://bitbucket.org/acme/shop/pull-requests/12\n")
+        self.assertEqual(self.body(), {"description": "new body", "title": "Fix the cart", "reviewers": [{"uuid": "{ana}"}, {"uuid": "{bo}"}]})
+        self.bb("pr", "edit", "12", "-t", "T", "-B", "dev", "--remove-reviewer", "@me")
+        self.assertEqual(self.body(), {"title": "T", "destination": {"branch": {"name": "dev"}}, "reviewers": [{"uuid": "{bo}"}]})
+
+    def test_ready(self):
+        self.assertIn('is already "ready for review"', self.bb("pr", "ready", "12").stderr)
+        self.answers["PUT", f"{PULLS}/12"] = pull(draft=True)
+        self.assertIn('is converted to "draft"', self.bb("pr", "ready", "12", "--undo").stderr)
+        self.assertIs(self.body()["draft"], True)
+
+    def test_merge(self):
+        path = ("POST", f"{PULLS}/12/merge")
+        self.answers[path] = pull(state="MERGED")
+        self.assertIn("--merge, --rebase, or --squash required", self.bb("pr", "merge", "12", code=1).stderr)
+        self.assertIn("✓ Squashed and merged pull request acme/shop#12 (Fix the cart)", self.bb("pr", "merge", "12", "-s", "-t", "S", "-b", "B").stderr)
+        self.assertEqual(self.body(), {"merge_strategy": "squash", "message": "S\n\nB"})
+        self.answers["GET", f"/repositories/acme/shop/commit/{SHORT}"] = {"hash": FULL}
+        self.assertIn("Head branch was modified", self.bb("pr", "merge", "12", "-m", "--match-head-commit", "f" * 40, code=1).stderr)
+        self.bb("pr", "merge", "12", "-r", "--match-head-commit", FULL)
+        self.assertEqual(self.body(), {"merge_strategy": "rebase_fast_forward"})
+        self.answers[path] = (202, None)
+        self.assertIn("when its turn comes", self.bb("pr", "merge", "12", "-m").stderr)
+        self.answers[path] = (409, {"error": {"message": "Conflicts."}})
+        self.assertIn("Conflicts. (HTTP 409)", self.bb("pr", "merge", "12", "-m", code=1).stderr)
+
+    def test_merge_deletes_the_local_branch(self):
+        self.commit("Start", "main")
+        self.commit("One", "feature")
+        self.answers["POST", f"{PULLS}/12/merge"] = pull(state="MERGED")
+        done = self.bb("pr", "merge", "12", "-m", "-d")
+        self.assertIs(self.body()["close_source_branch"], True)
+        self.assertIn("Deleted local branch feature and switched to branch main", done.stderr)
+        self.assertEqual(self.git("branch", "--format=%(refname:short)"), "main")
+
+    def test_close(self):
+        self.answers["POST", f"{PULLS}/12/decline"] = pull(state="DECLINED")
+        self.answers["POST", f"{PULLS}/12/comments"] = (201, {"id": 9})
+        self.answers["DELETE", "/repositories/acme/shop/refs/branches/feature"] = (204, None)
+        done = self.bb("pr", "close", "12", "-c", "bye", "-d")
+        self.assertIn("✓ Closed pull request acme/shop#12 (Fix the cart)", done.stderr)
+        self.assertEqual([(s["method"], s["path"].rsplit("/", 1)[1]) for s in self.server.seen[-3:]],
+                         [("POST", "comments"), ("POST", "decline"), ("DELETE", "feature")])
+        self.answers["GET", f"{PULLS}/12"] = pull(state="MERGED")
+        self.assertIn("can't be closed because it was already merged", self.bb("pr", "close", "12", code=1).stderr)
+
+    def test_comment(self):
+        self.answers["POST", f"{PULLS}/12/comments"] = (201, {"id": 9})
+        self.assertEqual(self.bb("pr", "comment", "12", "-b", "hi").stdout, "https://bitbucket.org/acme/shop/pull-requests/12#comment-9\n")
+        self.assertEqual(self.body(), {"content": {"raw": "hi"}})
+        self.answers["GET", f"{PULLS}/12/comments"] = {"values": [{"id": 5, "user": ANA}, {"id": 6, "user": ANA, "deleted": True}, {"id": 7, "user": BO}]}
+        self.answers["PUT", f"{PULLS}/12/comments/5"] = {"id": 5}
+        self.assertIn("#comment-5", self.bb("pr", "comment", "12", "--edit-last", "-b", "new").stdout)
+        self.answers["DELETE", f"{PULLS}/12/comments/5"] = (204, None)
+        self.assertIn("--yes", self.bb("pr", "comment", "12", "--delete-last", code=1).stderr)
+        self.bb("pr", "comment", "12", "--delete-last", "--yes")
+        self.assertEqual(self.last()["method"], "DELETE")
+
+    def test_review(self):
+        self.answers["POST", f"{PULLS}/12/approve"] = {"approved": True}
+        self.answers["POST", f"{PULLS}/12/comments"] = (201, {"id": 9})
+        self.assertIn("✓ Approved pull request acme/shop#12", self.bb("pr", "review", "12", "-a", "-b", "nice").stderr)
+        self.assertEqual([s["path"].rsplit("/", 1)[1] for s in self.server.seen[-2:]], ["approve", "comments"])
+        self.assertIn("body cannot be blank for request-changes review", self.bb("pr", "review", "12", "-r", code=1).stderr)
+
+    def upstream(self):
+        """A bare repository that git reaches at Ana's address over ssh and at Bo's over https."""
+        bare = self.home / "bare.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.repo), str(bare)], env=self.env, check=True, capture_output=True)
+        ssh = self.home / "ssh.py"
+        ssh.write_text(f"import subprocess, sys\nsys.exit(subprocess.call(['git', 'upload-pack', {str(bare)!r}]))\n")
+        self.env["GIT_SSH_COMMAND"] = f'"{pathlib.Path(sys.executable).as_posix()}" "{ssh.as_posix()}"'
+        self.git("remote", "set-url", "origin", "git@bitbucket.org:acme/shop.git")
+        self.git("config", "--global", f"url.{bare.as_uri()}.insteadOf", "https://bitbucket.org/bo/shop.git")
+
+    def test_checkout(self):
+        self.commit("Start", "main")
+        tip = self.commit("One", "feature")
+        self.upstream()
+        self.git("checkout", "-q", "main")
+        self.git("branch", "-D", "feature")
+        self.bb("pr", "checkout", "12")
+        self.assertEqual((self.git("rev-parse", "HEAD"), self.git("config", "branch.feature.merge")), (tip, "refs/heads/feature"))
+        self.git("checkout", "-q", "main")
+        self.answers["GET", f"{PULLS}/12"] = pull(source="bo/shop")
+        self.bb("pr", "co", "12", "-b", "theirs")
+        self.assertEqual((self.git("branch", "--show-current"), self.git("rev-parse", "HEAD")), ("theirs", tip))
+        self.assertEqual(self.git("config", "branch.theirs.remote"), "https://bitbucket.org/bo/shop.git")
+        self.answers["GET", f"{PULLS}/12"] = pull(head="--upload-pack=evil")
+        self.assertIn("invalid branch name", self.bb("pr", "checkout", "12", code=1).stderr)
+
+    def test_missing_commands_say_what_to_do(self):
+        for command in ("reopen", "revert", "update-branch", "lock"):
+            self.assertIn("Instead, ", self.bb("pr", command, "12", code=1).stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

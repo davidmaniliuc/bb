@@ -1,0 +1,204 @@
+namespace bb.commands.pr
+
+/// Where the changes come from: a branch, and the repository that has it.
+priv struct Source {
+    repo: bb.repo.Repo
+    branch: str
+    /// Whether the branch still has to be pushed, and to which remote.
+    push_to: Option<str> = .None
+}
+
+/// One commit between the two branches.
+priv struct Commit {
+    title: str
+    body: str
+}
+
+pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    check_create_flags(call)?
+    let repo = bb.repo.base_repo(call)?
+    let source = find_source(call, repo)?
+    let base = call.text("base") ?? default_branch(repo)?
+    if source.branch == base && source.repo == repo {
+        fail bb.stop("head branch ${bb.text.quoted(source.branch)} is the same as base branch ${bb.text.quoted(base)}, cannot create a pull request")
+    }
+    if source.push_to is .Some(remote) && !call.on("dry-run") { push(remote, source.branch)? }
+    if call.on("web") {
+        let url = bb.api.with_query("${repo.web_url()}/pull-requests/new", [("source", source.branch), ("dest", base)])
+        return bb.platform.open_browser(url)?
+    }
+    if already_open(repo, source, base)? is .Some(pull) {
+        fail bb.stop("a pull request for branch ${bb.text.quoted(source.branch)} into branch ${bb.text.quoted(base)} already exists:\n${pull.web_url()}")
+    }
+    let (title, body) = words(call, repo, source, base)?
+    if title.trim().is_empty() { fail bb.stop("pull request title must not be blank") }
+    let reviewers = call.list("reviewer")
+    if call.on("dry-run") { return show_dry_run(call, title, body, base, source.branch, reviewers)? }
+    if std.sys.Stdio.is_tty(1) {
+        let kind = if call.on("draft") { "draft pull request" } else { "pull request" }
+        std.sys.Stdio.eprintln("\nCreating $kind for ${bb.platform.styled(source.branch, "36", 2)} into ${bb.platform.styled(base, "36", 2)} in ${repo.full_name()}\n")
+    }
+    let origin: Vec<(str, std.json.Value)> = [("branch", bb.json.object([("name", bb.json.string(source.branch))]))]
+    if source.repo != repo { origin.push(("repository", bb.json.object([("full_name", bb.json.string(source.repo.full_name()))]))) }
+    let request: Vec<(str, std.json.Value)> = [
+        ("title", bb.json.string(title)),
+        ("description", bb.json.string(body)),
+        ("source", bb.json.object(origin)),
+        ("destination", bb.json.object([("branch", bb.json.object([("name", bb.json.string(base))]))])),
+        ("draft", bb.json.boolean(call.on("draft"))),
+    ]
+    if !reviewers.is_empty() { request.push(("reviewers", bb.pulls.people(bb.pulls.find_people(repo.workspace, reviewers)?))) }
+    let made = bb.pulls.PullRequest { data: bb.api.call("POST", "${repo.api_path()}/pullrequests", .Some(bb.json.object(request)))?, repo }
+    bb.platform.print("${made.web_url()}\n")?
+}
+
+priv fn check_create_flags(call: bb.cli.Call) needs { std.sys.Stdio } fails { bb.Stop } {
+    if call.on("web") {
+        for flag in ["draft", "reviewer"] {
+            if call.given(flag) { fail bb.misuse("the `--$flag` flag is not supported with `--web`") }
+        }
+        if call.on("dry-run") { fail bb.misuse("`--dry-run` is not supported when using `--web`") }
+        return
+    }
+    if call.on("fill") && call.on("fill-first") { fail bb.misuse("`--fill` is not supported with `--fill-first`") }
+    if call.on("fill-verbose") && call.on("fill-first") { fail bb.misuse("`--fill-verbose` is not supported with `--fill-first`") }
+    if call.on("fill-verbose") && call.on("fill") { fail bb.misuse("`--fill-verbose` is not supported with `--fill`") }
+    let has_body = call.given("body") || call.given("body-file")
+    if call.given("template") && has_body { fail bb.misuse("`--template` is not supported when using `--body` or `--body-file`") }
+    if !bb.platform.can_prompt() && !is_filling(call) && !(call.given("title") && (has_body || call.given("template"))) {
+        fail bb.misuse("must provide `--title` and `--body` (or `--fill` or `fill-first` or `--fillverbose`) when not running interactively")
+    }
+}
+
+priv fn is_filling(call: bb.cli.Call) -> bool {
+    call.on("fill") || call.on("fill-first") || call.on("fill-verbose")
+}
+
+pub fn default_branch(repo: bb.repo.Repo) -> str needs { bb.System } fails { bb.Stop } {
+    let name = bb.json.text_at(bb.api.call("GET", repo.api_path(), .None)?, "mainbranch.name")
+    if name.is_empty() { fail bb.stop("${repo.full_name()} has no main branch yet; push one first") }
+    name
+}
+
+/// The branch to propose: `--head`, or the current one, which must have been pushed.
+priv fn find_source(call: bb.cli.Call, repo: bb.repo.Repo) -> Source needs { bb.System } fails { bb.Stop } {
+    if call.text("head") is .Some(head) {
+        let (workspace, branch) = bb.text.cut(head, ":")
+        let .Some(name) = branch else { return Source { repo: repo.clone(), branch: head } }
+        return Source { repo: bb.repo.Repo { workspace, slug: repo.slug.clone() }, branch: name }
+    }
+    let local = bb.repo.current_branch()?
+    let branch = bb.pulls.tracked_branch(local)
+    let here = bb.platform.git(["rev-parse", "HEAD"])?
+    let dirty = bb.platform.git(["status", "--porcelain"])?
+    if !dirty.is_empty() { std.sys.Stdio.eprintln("Warning: ${bb.text.plural(dirty.lines().len(), "uncommitted change")}") }
+    let all = bb.repo.remotes()?
+    for remote in all {
+        let there = bb.platform.git(["rev-parse", "--verify", "--quiet", "refs/remotes/${remote.name}/$branch"]) catch { _ => continue }
+        if there == here { return Source { repo: remote.repo.clone(), branch } }
+    }
+    if all.is_empty() || !bb.platform.can_prompt() {
+        fail bb.stop("aborted: you must first push the current branch to a remote, or use the --head flag")
+    }
+    let chosen = all[0].clone()
+    for remote in all {
+        if remote.name == "origin" { chosen = remote.clone() }
+    }
+    if !bb.platform.confirm("Push $local to ${chosen.name} (${chosen.repo.full_name()})?", true)? { fail bb.silent(bb.EXIT_CANCEL) }
+    Source { repo: chosen.repo, branch: local, push_to: .Some(chosen.name) }
+}
+
+priv fn push(remote: str, branch: str) needs { std.sys.Process } fails { bb.Stop } {
+    bb.platform.git_attached(["push", "--set-upstream", remote.clone(), "HEAD:refs/heads/$branch"])?
+}
+
+priv fn already_open(repo: bb.repo.Repo, source: Source, base: str) -> Option<bb.pulls.PullRequest> needs { bb.System } fails { bb.Stop } {
+    let query = bb.api.with_query("${repo.api_path()}/pullrequests", [
+        ("state", "OPEN"),
+        ("q", "source.branch.name = ${bb.api.filter_word(source.branch)} AND destination.branch.name = ${bb.api.filter_word(base)}"),
+    ])
+    for data in bb.api.pages(query, 50)?.items {
+        let pull = bb.pulls.PullRequest { repo: repo.clone(), data: data.clone() }
+        if pull.head_repo() == .Some(source.repo.clone()) { return .Some(pull) }
+    }
+    .None
+}
+
+/// The title and description, from the flags, the commits, or the user.
+priv fn words(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str) -> (str, str) needs { bb.System } fails { bb.Stop } {
+    let title = ""
+    let body = ""
+    if is_filling(call) || !(call.given("title") && (call.given("body") || call.given("body-file") || call.given("template"))) {
+        let commits = commits_since(repo, base) catch { e => if is_filling(call) { fail e } else { [] } }
+        if is_filling(call) && commits.is_empty() { fail bb.stop("could not compute title or body defaults: no commits between $base and ${source.branch}") }
+        let filled = fill(commits, source.branch, call.on("fill-first"), call.on("fill-verbose"))
+        title = filled.0
+        body = filled.1
+    }
+    if call.text("template") is .Some(path) { body = bb.platform.read_text_file(path)? }
+    if call.text("title") is .Some(text) { title = text }
+    if call.given("body") || call.given("body-file") {
+        body = bb.platform.body_flag(call, "")? ?? ""
+    }
+    if call.on("editor") {
+        let (first, rest) = bb.text.cut(bb.platform.edit_text("$title\n\n$body")?, "\n")
+        return (first.trim(), (rest ?? "").trim())
+    }
+    if bb.platform.can_prompt() && !is_filling(call) {
+        if !call.given("title") { title = bb.platform.ask("Title", title)? }
+        if !call.given("body") && !call.given("body-file") && bb.platform.confirm("Edit the description?", false)? {
+            body = bb.platform.edit_text(body)?
+        }
+    }
+    (title, body)
+}
+
+/// The commits on this branch that aren't on `base`, the oldest first.
+priv fn commits_since(repo: bb.repo.Repo, base: str) -> Vec<Commit> needs { std.sys.Process } fails { bb.Stop } {
+    let from = base.clone()
+    for remote in bb.repo.remotes()? {
+        if remote.repo == repo { from = "refs/remotes/${remote.name}/$base" }
+    }
+    let out: Vec<Commit> = []
+    for entry in bb.platform.git(["log", "--reverse", "--format=%s%x1f%b%x1e", "--end-of-options", "$from..HEAD"])?.split("\u{1e}") {
+        let (title, body) = bb.text.cut(entry.trim(), "\u{1f}")
+        if !title.is_empty() { out.push(Commit { title, body: (body ?? "").trim() }) }
+    }
+    out
+}
+
+/// gh's title and description for `commits`: a single one's own words, or the branch's name and
+/// a list of them.
+priv fn fill(commits: Vec<Commit>, branch: str, use_first: bool, with_bodies: bool) -> (str, str) {
+    if commits.is_empty() { return (humanized(branch), "") }
+    if commits.len() == 1 || use_first { return (commits[0].title.clone(), commits[0].body.clone()) }
+    let body = ""
+    for i in 0..commits.len() {
+        body.push("- **${commits[i].title}**\n")
+        if with_bodies && !commits[i].body.is_empty() {
+            for line in commits[i].body.lines() { body.push("  $line\n") }
+            if i + 1 < commits.len() { body.push("\n") }
+        }
+    }
+    (humanized(branch), body)
+}
+
+/// `fix-the_cart` as `fix the cart`.
+priv fn humanized(branch: str) -> str {
+    branch.replace("-", " ").replace("_", " ")
+}
+
+priv fn show_dry_run(call: bb.cli.Call, title: str, body: str, base: str, head: str, reviewers: Vec<str>) needs { bb.System } fails { bb.Stop } {
+    let asked = std.text.join(reviewers, ", ")
+    if std.sys.Stdio.is_tty(1) {
+        let lines = [("Title", title.clone()), ("Draft", "${call.on("draft")}"), ("Base", base.clone()), ("Head", head.clone()), ("Reviewers", asked)]
+        bb.platform.print("Would have created a Pull Request with:\n")?
+        for line in lines {
+            if !line.1.is_empty() { bb.platform.print("${bb.platform.styled(line.0, "1", 1)}: ${line.1}\n")? }
+        }
+        return bb.platform.print("${bb.platform.styled("Body:", "1", 1)}\n${if body.is_empty() { "No description provided" } else { body }}\n")?
+    }
+    bb.platform.print("Would have created a Pull Request with:\ntitle:\t$title\ndraft:\t${call.on("draft")}\nbase:\t$base\nhead:\t$head\n")?
+    if !asked.is_empty() { bb.platform.print("reviewers:\t$asked\n")? }
+    bb.platform.print("maintainerCanModify:\tfalse\nbody:\n$body\n")?
+}

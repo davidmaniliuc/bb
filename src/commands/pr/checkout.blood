@@ -1,0 +1,53 @@
+namespace bb.commands.pr
+
+pub fn checkout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() { fail bb.misuse("pull request number, URL, or branch required when not running interactively") }
+    let pull = bb.pulls.find(call)?
+    let head = pull.head()
+    // A name like `--upload-pack=x` would reach git as an option.
+    if head.starts_with("-") { fail bb.stop("invalid branch name: ${bb.text.quoted(head)}") }
+    let from = pull.head_repo() ?? fail bb.stop("the repository that pull request ${pull.label()} came from was deleted")
+    let local = call.text("branch") ?? head.clone()
+    let remote = ""
+    for known in bb.repo.remotes()? {
+        if remote.is_empty() && known.repo.full_name().lower() == from.full_name().lower() { remote = known.name.clone() }
+    }
+    let address = if remote.is_empty() { from.clone_url(protocol()?) } else { remote.clone() }
+    let tracking = "refs/remotes/$remote/$head"
+    if call.on("detach") {
+        bb.platform.git_attached(["fetch", address, "+refs/heads/$head", "--no-tags"])?
+        bb.platform.git_attached(["checkout", "--detach", "FETCH_HEAD"])?
+        return update_submodules(call)?
+    }
+    let spec = if remote.is_empty() { "+refs/heads/$head" } else { "+refs/heads/$head:$tracking" }
+    bb.platform.git_attached(["fetch", address.clone(), spec, "--no-tags"])?
+    // The fetch moves on after another one, so the commit is noted now.
+    let tip = bb.platform.git(["rev-parse", if remote.is_empty() { "FETCH_HEAD" } else { tracking }])?
+    let is_here = bb.platform.git_succeeds(["show-ref", "--verify", "--quiet", "refs/heads/$local"])?
+    if is_here {
+        bb.platform.git_attached(["checkout", local.clone(), "--"])?
+        bb.platform.git_attached(if call.on("force") { ["reset", "--hard", tip] } else { ["merge", "--ff-only", tip] })?
+    } else if remote.is_empty() {
+        bb.platform.git_attached(["checkout", "-b", local.clone(), tip])?
+    } else {
+        bb.platform.git_attached(["checkout", "-b", local.clone(), "--track", "$remote/$head"])?
+    }
+    if remote.is_empty() {
+        for setting in [("remote", address.clone()), ("pushRemote", address.clone()), ("merge", "refs/heads/$head")] {
+            let _ = bb.platform.git(["config", "branch.$local.${setting.0}", setting.1.clone()])?
+        }
+    }
+    update_submodules(call)?
+}
+
+priv fn update_submodules(call: bb.cli.Call) needs { std.sys.Process } fails { bb.Stop } {
+    if !call.on("recurse-submodules") { return }
+    bb.platform.git_attached(["submodule", "sync", "--recursive"])?
+    bb.platform.git_attached(["submodule", "update", "--init", "--recursive"])?
+}
+
+/// How the active account wants git to connect.
+pub fn protocol() -> str needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    let stored = bb.account.load_accounts()?
+    if stored.accounts.is_empty() { "https" } else { stored.accounts[0].git_protocol.clone() }
+}

@@ -1,0 +1,119 @@
+/// Pull requests: reading one, finding the one a command means, and gh's names for its parts.
+namespace bb.pulls
+
+/// A pull request as Bitbucket describes it. A list leaves out the reviewers and participants;
+/// `whole` says whether `data` has them.
+pub struct PullRequest {
+    repo: bb.repo.Repo
+    data: std.json.Value
+    whole: bool = false
+}
+
+pub fn PullRequest.id(p: PullRequest) -> str { bb.json.text_at(p.data, "id") }
+pub fn PullRequest.title(p: PullRequest) -> str { bb.json.text_at(p.data, "title") }
+pub fn PullRequest.head(p: PullRequest) -> str { bb.json.text_at(p.data, "source.branch.name") }
+pub fn PullRequest.base(p: PullRequest) -> str { bb.json.text_at(p.data, "destination.branch.name") }
+pub fn PullRequest.is_draft(p: PullRequest) -> bool { bb.json.text_at(p.data, "draft") == "true" }
+pub fn PullRequest.web_url(p: PullRequest) -> str { "${p.repo.web_url()}/pull-requests/${p.id()}" }
+pub fn PullRequest.api_path(p: PullRequest) -> str { "${p.repo.api_path()}/pullrequests/${p.id()}" }
+
+/// `acme/shop#12`
+pub fn PullRequest.label(p: PullRequest) -> str { "${p.repo.full_name()}#${p.id()}" }
+
+/// In gh's words: `OPEN`, `MERGED` or `CLOSED`, which covers declined and superseded.
+pub fn PullRequest.state(p: PullRequest) -> str {
+    match bb.json.text_at(p.data, "state") {
+        "OPEN" => "OPEN",
+        "MERGED" => "MERGED",
+        _ => "CLOSED",
+    }
+}
+
+pub fn PullRequest.state_or_draft(p: PullRequest) -> str {
+    if p.state() == "OPEN" && p.is_draft() { "DRAFT" } else { p.state() }
+}
+
+/// The ANSI style gh gives this state.
+pub fn PullRequest.state_style(p: PullRequest) -> str {
+    match p.state_or_draft() {
+        "OPEN" => "32",
+        "DRAFT" => "90",
+        "MERGED" => "35",
+        _ => "31",
+    }
+}
+
+/// The repository the changes come from, or `.None` when that fork was deleted.
+pub fn PullRequest.head_repo(p: PullRequest) -> Option<bb.repo.Repo> {
+    let (workspace, slug) = bb.text.cut(bb.json.text_at(p.data, "source.repository.full_name"), "/")
+    match slug {
+        .Some(slug) => .Some(bb.repo.Repo { workspace, slug }),
+        .None => .None,
+    }
+}
+
+/// Whether the changes come from another repository.
+pub fn PullRequest.is_from_fork(p: PullRequest) -> bool {
+    match p.head_repo() {
+        .Some(repo) => repo.full_name().lower() != p.repo.full_name().lower(),
+        .None => true,
+    }
+}
+
+/// The source branch, with its workspace in front when it is in a fork.
+pub fn PullRequest.head_label(p: PullRequest) -> str {
+    if p.is_from_fork() && p.head_repo() is .Some(repo) { "${repo.workspace}:${p.head()}" } else { p.head() }
+}
+
+/// What gh calls a login: the nickname. Bitbucket has no unique public user names.
+pub fn login_of(user: std.json.Value) -> str {
+    for key in ["nickname", "username", "display_name"] {
+        let name = bb.json.text_at(user, key)
+        if !name.is_empty() { return name }
+    }
+    ""
+}
+
+/// Everything about pull request `id` of `repo`.
+pub fn load(repo: bb.repo.Repo, id: str) -> PullRequest needs { bb.System } fails { bb.Stop } {
+    PullRequest { repo: repo.clone(), data: bb.api.call("GET", "${repo.api_path()}/pullrequests/$id", .None)?, whole: true }
+}
+
+/// Fills in what a list left out.
+pub fn PullRequest.complete(mut p: PullRequest) needs { bb.System } fails { bb.Stop } {
+    if p.whole { return }
+    let id = p.id()
+    p = load(p.repo, id)?
+}
+
+/// Changes an open pull request. Bitbucket replaces the title and reviewers on every update, so
+/// both are sent even when `changes` leaves them alone.
+pub fn PullRequest.update(mut p: PullRequest, changes: Vec<(str, std.json.Value)>) needs { bb.System } fails { bb.Stop } {
+    p.complete()?
+    let body: Vec<(str, std.json.Value)> = []
+    for change in changes { body.push((change.0.clone(), change.1.clone())) }
+    if !body.any({ m => m.0 == "title" }) { body.push(("title", bb.json.string(p.title()))) }
+    if !body.any({ m => m.0 == "reviewers" }) {
+        let uuids = [bb.json.text_at(user, "uuid") for user in bb.json.list_at(p.data, "reviewers")]
+        body.push(("reviewers", people(uuids)))
+    }
+    p.data = bb.api.call("PUT", p.api_path(), .Some(bb.json.object(body)))?
+}
+
+/// Users as Bitbucket takes them in a request: `[{"uuid": ...}]`.
+pub fn people(uuids: Vec<str>) -> std.json.Value {
+    bb.json.array([bb.json.object([("uuid", bb.json.string(uuid))]) for uuid in uuids])
+}
+
+/// Adds a comment and answers its address.
+pub fn PullRequest.comment(p: PullRequest, text: str) -> str needs { bb.System } fails { bb.Stop } {
+    comment_url(p, bb.api.call("POST", "${p.api_path()}/comments", .Some(comment_body(text)))?)
+}
+
+pub fn comment_body(text: str) -> std.json.Value {
+    bb.json.object([("content", bb.json.object([("raw", bb.json.string(text))]))])
+}
+
+pub fn comment_url(p: PullRequest, comment: std.json.Value) -> str {
+    "${p.web_url()}#comment-${bb.json.text_at(comment, "id")}"
+}

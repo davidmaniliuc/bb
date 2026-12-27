@@ -1,0 +1,118 @@
+/// `bb pr`: gh's pull request commands, over Bitbucket's.
+namespace bb.commands.pr
+
+/// What `bb pr list` filters by: the query's repeated `state` and its filter conditions.
+priv struct Filter {
+    states: Vec<str> = []
+    conditions: Vec<str> = []
+}
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
+    if limit == 0 { fail bb.misuse("invalid value for --limit: ${call.text("limit") ?? ""}") }
+    let wanted = bb.output.json_wanted(command, call)?
+    let repo = bb.repo.base_repo(call)?
+    if call.on("web") { return bb.platform.open_browser("${repo.web_url()}/pull-requests/")? }
+    let filter = read_filter(call)?
+    let params: Vec<(str, str)> = [("state", state.clone()) for state in filter.states]
+    params.push(("pagelen", "${std.num.min(limit, 50)}"))
+    params.push(("sort", "-created_on"))
+    if !filter.conditions.is_empty() { params.push(("q", std.text.join(filter.conditions, " AND "))) }
+    let page = bb.api.pages(bb.api.with_query("${repo.api_path()}/pullrequests", params), limit)?
+    let pulls = [bb.pulls.PullRequest { repo: repo.clone(), data: data.clone() } for data in page.items]
+    if wanted is .Some(fields) {
+        let out: Vec<std.json.Value> = []
+        for pull in mut pulls { out.push(pull.export(fields)?) }
+        return bb.output.print_json(bb.json.array(out), call)?
+    }
+    let is_filtered = !filter.conditions.is_empty() || filter.states != ["OPEN"]
+    if pulls.is_empty() {
+        let nothing = if is_filtered { "no pull requests match your search in ${repo.full_name()}" } else { "no open pull requests in ${repo.full_name()}" }
+        if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln(nothing) }
+        return
+    }
+    let tty = std.sys.Stdio.is_tty(1)
+    if tty {
+        let heading = if is_filtered {
+            let verb = if page.total == 1 { "matches" } else { "match" }
+            "${bb.text.plural(page.total, "pull request")} in ${repo.full_name()} that $verb your search"
+        } else {
+            "${bb.text.plural(page.total, "open pull request")} in ${repo.full_name()}"
+        }
+        bb.platform.print("\nShowing ${pulls.len()} of $heading\n\n")?
+    }
+    let table = bb.output.Table { headers: if tty { ["id", "title", "branch", "created at"] } else { [] } }
+    for pull in pulls {
+        let row = [
+            bb.output.Cell { text: if tty { "#${pull.id()}" } else { pull.id() }, style: pull.state_style() },
+            bb.output.plain(bb.text.one_line(pull.title())),
+            bb.output.Cell { text: pull.head_label(), style: "36" },
+        ]
+        let cells: Vec<bb.output.Cell> = [cell.clone() for cell in row]
+        if !tty { cells.push(bb.output.plain(pull.state_or_draft())) }
+        cells.push(bb.output.time_cell(bb.json.text_at(pull.data, "created_on")))
+        table.rows.push(cells)
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn read_filter(call: bb.cli.Call) -> Filter needs { bb.System } fails { bb.Stop } {
+    let filter = Filter {}
+    filter.states = states_named(call.text("state") ?? "open") ?? fail bb.misuse("invalid argument ${bb.text.quoted(call.text("state") ?? "")} for \"-s, --state\" flag: valid values are {open|closed|merged|all}")
+    if call.text("author") is .Some(who) { filter.conditions.push(bb.pulls.person_filter("author", who)?) }
+    if call.text("base") is .Some(branch) { filter.conditions.push("destination.branch.name = ${bb.api.filter_word(branch)}") }
+    if call.text("head") is .Some(branch) { filter.conditions.push("source.branch.name = ${bb.api.filter_word(branch)}") }
+    if call.given("draft") { filter.conditions.push("draft = ${call.on("draft")}") }
+    for word in search_words(call.text("search") ?? "") { read_search_word(mut filter, word)? }
+    filter
+}
+
+/// gh's `closed` leaves merged ones in, because GitHub counts them as closed.
+priv fn states_named(name: str) -> Option<Vec<str>> {
+    match name {
+        "open" => .Some(["OPEN"]),
+        "merged" => .Some(["MERGED"]),
+        "closed" => .Some(["MERGED", "DECLINED", "SUPERSEDED"]),
+        "all" => .Some(["OPEN", "MERGED", "DECLINED", "SUPERSEDED"]),
+        _ => .None,
+    }
+}
+
+/// Adds one word of `--search`: plain text to look for, or a qualifier such as `author:ana`.
+priv fn read_search_word(mut filter: Filter, word: str) needs { bb.System } fails { bb.Stop } {
+    let (key, value) = bb.text.cut(word, ":")
+    let .Some(value) = value else {
+        let text = bb.api.filter_word(word)
+        filter.conditions.push("(title ~ $text OR description ~ $text)")
+        return
+    }
+    match key {
+        "author" => filter.conditions.push(bb.pulls.person_filter("author", value)?),
+        "reviewer" | "review-requested" => filter.conditions.push(bb.pulls.person_filter("reviewers", value)?),
+        "base" => filter.conditions.push("destination.branch.name = ${bb.api.filter_word(value)}"),
+        "head" => filter.conditions.push("source.branch.name = ${bb.api.filter_word(value)}"),
+        "draft" if value is "true" | "false" => filter.conditions.push("draft = $value"),
+        "is" | "state" if value == "draft" => filter.conditions.push("draft = true"),
+        "is" | "type" if value == "pr" => {},
+        "is" | "state" if states_named(value).is_some() => filter.states = states_named(value) ?? [],
+        _ => fail bb.stop("Bitbucket can't search pull requests by ${bb.text.quoted(word)}; use words, author:, reviewer:, base:, head:, draft: or state:"),
+    }
+}
+
+/// `text` as words, keeping what is between double quotes together.
+pub fn search_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let is_quoted = false
+    for c in text.chars() {
+        if c == '"' {
+            is_quoted = !is_quoted
+        } else if c == ' ' && !is_quoted {
+            if !word.is_empty() { out.push(std.mem.take(mut word)) }
+        } else {
+            std.text.push_char(mut word, c)
+        }
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}

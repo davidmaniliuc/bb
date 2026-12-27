@@ -1,0 +1,103 @@
+namespace bb.commands.pr
+
+pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let pull = bb.pulls.find(call)?
+    if call.on("web") { return bb.platform.open_browser(pull.web_url())? }
+    if wanted is .Some(fields) { return bb.output.print_json(pull.export(fields)?, call)? }
+    if std.sys.Stdio.is_tty(1) { return show_for_people(mut pull, call.on("comments"))? }
+    if call.on("comments") {
+        for comment in pull.comments()? {
+            let author = bb.pulls.login_of(bb.json.value_at(comment, "user"))
+            bb.platform.print("author:\t$author\nassociation:\tnone\nedited:\t${bb.pulls.is_edited(comment)}\nstatus:\tnone\n--\n${bb.json.text_at(comment, "content.raw")}\n--\n")?
+        }
+        return
+    }
+    let changes = pull.diffstat()?
+    // The empty ones are things Bitbucket doesn't have, kept so scripts find the same lines.
+    let lines = [
+        ("title", pull.title()),
+        ("state", pull.state_or_draft()),
+        ("author", bb.pulls.login_of(bb.json.value_at(pull.data, "author"))),
+        ("labels", ""),
+        ("assignees", ""),
+        ("reviewers", reviewers(mut pull)?),
+        ("projects", ""),
+        ("milestone", ""),
+        ("number", pull.id()),
+        ("url", pull.web_url()),
+        ("additions", "${bb.pulls.sum(changes, "lines_added")}"),
+        ("deletions", "${bb.pulls.sum(changes, "lines_removed")}"),
+        ("auto-merge", "disabled"),
+    ]
+    for line in lines { bb.platform.print("${line.0}:\t${line.1}\n")? }
+    bb.platform.print("--\n${pull.body()}\n")?
+}
+
+/// `ana (Approved), bo (Requested)`
+priv fn reviewers(mut pull: bb.pulls.PullRequest) -> str needs { bb.System } fails { bb.Stop } {
+    let out: Vec<str> = []
+    for entry in pull.reviews()? {
+        let (said, style) = if bb.pulls.verdict(entry) == "APPROVED" { ("Approved", "32") } else { ("Changes requested", "31") }
+        out.push("${bb.pulls.login_of(bb.json.value_at(entry, "user"))} (${bb.platform.styled(said, style, 1)})")
+    }
+    for user in pull.awaited()? {
+        out.push("${bb.pulls.login_of(user)} (${bb.platform.styled("Requested", "33", 1)})")
+    }
+    out.sort()
+    std.text.join(out, ", ")
+}
+
+priv fn show_for_people(mut pull: bb.pulls.PullRequest, with_comments: bool) needs { bb.System } fails { bb.Stop } {
+    let now = std.sys.Clock.wall()
+    let state = match pull.state_or_draft() {
+        "OPEN" => "Open",
+        "DRAFT" => "Draft",
+        "MERGED" => "Merged",
+        _ => "Closed",
+    }
+    let changes = pull.diffstat()?
+    let author = bb.pulls.login_of(bb.json.value_at(pull.data, "author"))
+    let commits = bb.text.plural(pull.commits()?.len(), "commit")
+    let out = "${bb.platform.styled(pull.title(), "1", 1)} ${pull.label()}\n"
+    out.push("${bb.platform.styled(state, pull.state_style(), 1)} • $author wants to merge $commits into ${pull.base()} from ${pull.head_label()} • ${bb.text.ago(bb.json.text_at(pull.data, "created_on"), now)}\n")
+    out.push("${bb.platform.styled("+${bb.pulls.sum(changes, "lines_added")}", "32", 1)} ${bb.platform.styled("-${bb.pulls.sum(changes, "lines_removed")}", "31", 1)}")
+    let checks = checks_summary(read_checks(pull)?)
+    if !checks.is_empty() { out.push(" • $checks") }
+    out.push("\n")
+    let asked = reviewers(mut pull)?
+    if !asked.is_empty() { out.push("${bb.platform.styled("Reviewers:", "1", 1)} $asked\n") }
+    let body = pull.body().trim()
+    out.push(if body.is_empty() { "\n  ${bb.platform.styled("No description provided", "90", 1)}\n\n\n" } else { "\n${indented(body)}\n\n" })
+    let comments = pull.comments()?
+    let shown = if with_comments || comments.is_empty() { comments.clone() } else { comments.slice(comments.len() - 1, comments.len()) }
+    let hidden = comments.len() - shown.len()
+    if hidden > 0 { out.push("${bb.platform.styled("———————— Not showing ${bb.text.plural(hidden, "comment")} ————————", "90", 1)}\n\n\n") }
+    for i in 0..shown.len() {
+        let comment = shown[i].clone()
+        out.push(bb.platform.styled(bb.pulls.login_of(bb.json.value_at(comment, "user")), "1", 1))
+        out.push(" • ${bb.text.ago(bb.json.text_at(comment, "created_on"), now)}")
+        if bb.pulls.is_edited(comment) { out.push(" • Edited") }
+        if i + 1 == shown.len() { out.push(" • ${bb.platform.styled("Newest comment", "1;36", 1)}") }
+        let file = bb.json.text_at(comment, "inline.path")
+        if !file.is_empty() { out.push("\n  ${bb.platform.styled("on $file", "90", 1)}") }
+        out.push("\n\n${indented(bb.json.text_at(comment, "content.raw").trim())}\n\n")
+    }
+    if hidden > 0 { out.push("${bb.platform.styled("Use --comments to view the full conversation", "90", 1)}\n") }
+    out.push("${bb.platform.styled("View this pull request on Bitbucket: ${pull.web_url()}", "90", 1)}\n")
+    bb.platform.print(out)?
+}
+
+priv fn indented(text: str) -> str {
+    std.text.join([if line.is_empty() { "" } else { "  $line" } for line in text.lines()], "\n")
+}
+
+/// `✓ Checks passing`, `× 1/3 checks failing` or `- Checks pending`; empty without checks.
+pub fn checks_summary(checks: Vec<Check>) -> str needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if checks.is_empty() { return "" }
+    let failed = count(checks, "fail") + count(checks, "cancel")
+    if failed == checks.len() { return bb.platform.styled("× All checks failing", "31", 1) }
+    if failed > 0 { return bb.platform.styled("× $failed/${checks.len()} checks failing", "31", 1) }
+    if count(checks, "pending") > 0 { return bb.platform.styled("- Checks pending", "33", 1) }
+    bb.platform.styled("✓ Checks passing", "32", 1)
+}

@@ -1,17 +1,21 @@
 namespace bb.output
 
 priv fn sample() -> Table {
-    Table { headers: ["id", "title"], rows: [["#1", "Fix the\ncart"], ["#12", "Añadir una página muy larga"]] }
+    Table { headers: ["id", "title"], rows: [[Cell { text: "#1", style: "32" }, plain("Fix the\ncart")], [plain("#12"), plain("Añadir una página muy larga")]] }
 }
 
 test "programs get tabs, no headers and whole cells" {
-    assert sample().render(.None) == "#1\tFix the cart\n#12\tAñadir una página muy larga\n"
+    assert sample().render(.None, false) == "#1\tFix the cart\n#12\tAñadir una página muy larga\n"
 }
 
 test "people get aligned columns cut to the terminal" {
-    let shown = sample().render(.Some(25))
+    let shown = sample().render(.Some(25), false)
     assert shown.lines()[0] == "ID   TITLE"
     assert shown.lines()[1] == "#1   Fix the cart"
     assert shown.lines()[2] == "#12  Añadir una página..."
     for line in shown.lines() { assert line.str_width() <= 25 }
+}
+
+test "colors wrap a cell without moving the next one" {
+    assert sample().render(.Some(25), true).lines()[1] == "\u{1b}[32m#1\u{1b}[0m   Fix the cart"
 }

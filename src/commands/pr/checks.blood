@@ -1,0 +1,144 @@
+namespace bb.commands.pr
+
+/// One build status, as `bb pr checks` shows it.
+pub struct Check {
+    name: str
+    state: str
+    link: str
+    description: str
+    started_at: str
+    completed_at: str
+}
+
+/// gh's grouping of states: `pass`, `fail`, `pending` or `cancel`.
+pub fn Check.bucket(c: Check) -> str {
+    match c.state {
+        "SUCCESS" => "pass",
+        "FAILURE" => "fail",
+        "CANCELLED" => "cancel",
+        _ => "pending",
+    }
+}
+
+priv fn Check.field(c: Check, name: str) -> std.json.Value {
+    match name {
+        "bucket" => bb.json.string(c.bucket()),
+        "completedAt" => bb.json.string(if c.completed_at.is_empty() { "0001-01-01T00:00:00Z" } else { c.completed_at }),
+        "description" => bb.json.string(c.description),
+        "link" => bb.json.string(c.link),
+        "name" => bb.json.string(c.name),
+        "startedAt" => bb.json.string(c.started_at),
+        "state" => bb.json.string(c.state),
+        // Bitbucket's statuses don't say which event or workflow made them.
+        _ => bb.json.string(""),
+    }
+}
+
+/// How long it ran, as Go writes a duration: `1h2m3s`.
+priv fn Check.elapsed(c: Check) -> str {
+    let from = std.time.parse_rfc3339(c.started_at) catch { _ => return "" }
+    let to = std.time.parse_rfc3339(c.completed_at) catch { _ => return "" }
+    let seconds = (to.ns - from.ns) / 1000000000
+    if seconds <= 0 { return "" }
+    let out = ""
+    if seconds >= 3600 { out.push("${seconds / 3600}h") }
+    if seconds >= 60 { out.push("${seconds / 60 % 60}m") }
+    out.push("${seconds % 60}s")
+    out
+}
+
+pub fn read_checks(pull: bb.pulls.PullRequest) -> Vec<Check> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<Check> = []
+    for status in pull.statuses()? {
+        let state = bb.pulls.check_state(status)
+        let name = bb.json.text_at(status, "name")
+        out.push(Check {
+            name: if name.is_empty() { bb.json.text_at(status, "key") } else { name },
+            link: bb.json.text_at(status, "url"),
+            description: bb.json.text_at(status, "description"),
+            started_at: bb.text.utc(bb.json.text_at(status, "created_on")),
+            // An update to a finished status is when it finished.
+            completed_at: if state == "PENDING" { "" } else { bb.text.utc(bb.json.text_at(status, "updated_on")) },
+            state,
+        })
+    }
+    out
+}
+
+priv fn count(checks: Vec<Check>, bucket: str) -> u64 {
+    let total: u64 = 0
+    for check in checks {
+        if check.bucket() == bucket { total += 1 }
+    }
+    total
+}
+
+pub fn checks(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let watching = call.on("watch")
+    if call.given("interval") && !watching { fail bb.misuse("cannot use `--interval` flag without `--watch` flag") }
+    if call.on("fail-fast") && !watching { fail bb.misuse("cannot use `--fail-fast` flag without `--watch` flag") }
+    if watching && call.given("json") { fail bb.misuse("cannot use `--watch` with `--json` flag") }
+    let interval = std.num.parse_i64(call.text("interval") ?? "10") ?? 0
+    if interval <= 0 || interval > 86400 { fail bb.misuse("could not parse `--interval` flag: ${bb.text.quoted(call.text("interval") ?? "")}") }
+    let wanted = bb.output.json_wanted(command, call)?
+    let pull = bb.pulls.find(call)?
+    if call.on("web") { return bb.platform.open_browser("${pull.web_url()}/builds")? }
+    loop {
+        let found = read_checks(pull)?
+        if found.is_empty() { fail bb.stop("no checks reported on the '${pull.head()}' branch") }
+        if wanted is .Some(fields) {
+            let names = fields.clone()
+            names.sort()
+            return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), check.field(name)) for name in names]) for check in found]), call)?
+        }
+        let failed = count(found, "fail")
+        let pending = count(found, "pending")
+        let is_last = !watching || pending == 0 || (call.on("fail-fast") && failed > 0)
+        if watching && std.sys.Stdio.is_tty(1) {
+            // Clears the screen, so each refresh replaces the last.
+            bb.platform.print("\u{1b}[H\u{1b}[2J")?
+            if !is_last { bb.platform.print("${bb.platform.styled("Refreshing checks status every $interval seconds. Press Ctrl+C to quit.", "1", 1)}\n\n")? }
+        }
+        if is_last || std.sys.Stdio.is_tty(1) { show_checks(found)? }
+        if is_last {
+            if failed > 0 { fail bb.silent(1) }
+            if pending > 0 { fail bb.silent(bb.EXIT_PENDING) }
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: interval * 1000000000 })
+    }
+}
+
+priv fn show_checks(checks: Vec<Check>) needs { bb.System } fails { bb.Stop } {
+    let tty = std.sys.Stdio.is_tty(1)
+    if tty {
+        let (failed, pending, cancelled) = (count(checks, "fail"), count(checks, "pending"), count(checks, "cancel"))
+        let summary = if failed > 0 {
+            "Some checks were not successful"
+        } else if pending > 0 {
+            "Some checks are still pending"
+        } else if cancelled > 0 {
+            "Some checks were cancelled"
+        } else {
+            "All checks were successful"
+        }
+        bb.platform.print("${bb.platform.styled(summary, "1", 1)}\n$cancelled cancelled, $failed failing, ${count(checks, "pass")} successful, 0 skipped, and $pending pending checks\n\n")?
+    }
+    let table = bb.output.Table { headers: if tty { ["", "name", "description", "elapsed", "url"] } else { [] } }
+    for check in checks {
+        let (mark, style) = match check.bucket() {
+            "pass" => ("✓", "32"),
+            "fail" => ("X", "31"),
+            "pending" => ("*", "33"),
+            _ => ("-", "90"),
+        }
+        let elapsed = check.elapsed()
+        table.rows.push(if tty {
+            [bb.output.Cell { text: mark, style }, bb.output.plain(check.name), bb.output.plain(check.description), bb.output.plain(elapsed), bb.output.plain(check.link)]
+        } else {
+            let bucket = if check.bucket() == "cancel" { "fail" } else { check.bucket() }
+            [bb.output.plain(check.name), bb.output.plain(bucket), bb.output.plain(if elapsed.is_empty() { "0" } else { elapsed }), bb.output.plain(check.link), bb.output.plain(check.description)]
+        })
+    }
+    bb.output.print_table(table)?
+}

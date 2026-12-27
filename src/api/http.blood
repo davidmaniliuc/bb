@@ -39,7 +39,7 @@ pub fn Response.is_json(r: Response) -> bool {
 
 /// The body as JSON, or `Null` when it is empty or something else.
 pub fn Response.json(r: Response) -> std.json.Value {
-    try { std.json.decode<std.json.Value>(r.body.to_str()?)? } catch {
+    try { std.json.decode<std.json.Value>(bb.text.tame_json(r.body.to_str()?))? } catch {
         std.json.Bad { .. } => .Null,
         std.Malformed { .. } => .Null,
     }

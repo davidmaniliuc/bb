@@ -32,6 +32,15 @@ pub fn done(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     std.sys.Stdio.eprintln("${styled("✓", "32", 2)} $text")
 }
 
+/// Reports that something is gone: `✓ Closed ...` with a red mark.
+pub fn removed(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    std.sys.Stdio.eprintln("${styled("✓", "31", 2)} $text")
+}
+
+pub fn failed(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    std.sys.Stdio.eprintln("${styled("X", "31", 2)} $text")
+}
+
 pub fn warn(text: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     std.sys.Stdio.eprintln("${styled("!", "33", 2)} $text")
 }
@@ -58,6 +67,18 @@ pub fn ask(question: str, fallback: str) -> str needs { std.sys.Env, std.sys.Std
     }
     let answer = std.text.from_utf8_lossy(line.view_of()).trim()
     if answer.is_empty() { fallback.clone() } else { answer }
+}
+
+/// Asks a yes or no question. Ctrl-D cancels.
+pub fn confirm(question: str, fallback: bool) -> bool needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+    loop {
+        match ask(question, if fallback { "Y/n" } else { "y/N" })?.lower() {
+            "y/n" => return fallback,
+            "y" | "yes" => return true,
+            "n" | "no" => return false,
+            _ => {},
+        }
+    }
 }
 
 /// Asks for a secret without showing it. Ctrl-C and Ctrl-D cancel.

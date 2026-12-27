@@ -1,0 +1,52 @@
+namespace bb.commands.pr
+
+pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_asked = ["title", "body", "body-file", "base", "add-reviewer", "remove-reviewer"].any({ flag => call.given(flag) })
+    if !is_asked && !bb.platform.can_prompt() {
+        fail bb.misuse("--title, --body, --reviewer, --assignee, --label, --project, or --milestone required when not running interactively")
+    }
+    let pull = bb.pulls.find(call)?
+    if pull.state() != "OPEN" { fail bb.stop("pull request ${pull.label()} is ${pull.state().lower()}, and Bitbucket only lets open ones change") }
+    let changes: Vec<(str, std.json.Value)> = []
+    if is_asked {
+        if call.text("title") is .Some(title) { changes.push(("title", bb.json.string(title))) }
+        if bb.platform.body_flag(call, "")? is .Some(body) { changes.push(("description", bb.json.string(body))) }
+        if call.text("base") is .Some(base) {
+            changes.push(("destination", bb.json.object([("branch", bb.json.object([("name", bb.json.string(base))]))])))
+        }
+    } else {
+        changes.push(("title", bb.json.string(bb.platform.ask("Title", pull.title())?)))
+        if bb.platform.confirm("Edit the description?", false)? {
+            changes.push(("description", bb.json.string(bb.platform.edit_text(pull.body())?)))
+        }
+    }
+    if call.given("add-reviewer") || call.given("remove-reviewer") {
+        pull.complete()?
+        let added = bb.pulls.find_people(pull.repo.workspace, call.list("add-reviewer"))?
+        let removed = bb.pulls.find_people(pull.repo.workspace, call.list("remove-reviewer"))?
+        let kept: Vec<str> = []
+        for user in bb.json.list_at(pull.data, "reviewers") {
+            let uuid = bb.json.text_at(user, "uuid")
+            if !removed.contains(uuid) { kept.push(uuid) }
+        }
+        for uuid in added {
+            if !kept.contains(uuid) { kept.push(uuid.clone()) }
+        }
+        changes.push(("reviewers", bb.pulls.people(kept)))
+    }
+    pull.update(changes)?
+    bb.platform.print("${pull.web_url()}\n")?
+}
+
+pub fn ready(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let pull = bb.pulls.find(call)?
+    if pull.state() != "OPEN" {
+        bb.platform.failed("Pull request ${pull.label()} is closed. Only draft pull requests can be marked as \"ready for review\"")
+        fail bb.silent(1)
+    }
+    let to_draft = call.on("undo")
+    let goal = if to_draft { "in draft" } else { "ready for review" }
+    if pull.is_draft() == to_draft { return bb.platform.warn("Pull request ${pull.label()} is already \"$goal\"") }
+    pull.update([("draft", bb.json.boolean(to_draft))])?
+    bb.platform.done(if to_draft { "Pull request ${pull.label()} is converted to \"draft\"" } else { "Pull request ${pull.label()} is marked as \"ready for review\"" })
+}

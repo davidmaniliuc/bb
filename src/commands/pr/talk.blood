@@ -1,0 +1,75 @@
+namespace bb.commands.pr
+
+pub fn comment(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_editing = call.on("edit-last")
+    let is_deleting = call.on("delete-last")
+    let ways: u64 = 0
+    for flag in ["body", "body-file", "editor", "web"] {
+        if call.given(flag) { ways += 1 }
+    }
+    if call.on("create-if-none") && !is_editing { fail bb.misuse("`--create-if-none` can only be used with `--edit-last`") }
+    if call.on("yes") && !is_deleting { fail bb.misuse("`--yes` should only be used with `--delete-last`") }
+    if is_deleting && ways > 0 { fail bb.misuse("should not provide comment body when using `--delete-last`") }
+    if is_deleting && !call.on("yes") && !bb.platform.can_prompt() { fail bb.misuse("should provide `--yes` to confirm deletion in non-interactive mode") }
+    if ways > 1 { fail bb.misuse("specify only one of `--body`, `--body-file`, `--editor`, or `--web`") }
+    if ways == 0 && !is_deleting && !bb.platform.can_prompt() { fail bb.misuse("flags required when not running interactively") }
+    let pull = bb.pulls.find(call)?
+    if call.on("web") { return bb.platform.open_browser(pull.web_url())? }
+    let last: Option<std.json.Value> = if is_editing || is_deleting { my_last_comment(pull)? } else { .None }
+    if (is_deleting || is_editing && !call.on("create-if-none")) && last.is_none() { fail bb.stop("no comments found for current user") }
+    let old = last.clone() ?? std.json.Value.Null
+    let path = "${pull.api_path()}/comments/${bb.json.text_at(old, "id")}"
+    if is_deleting {
+        if !call.on("yes") {
+            bb.platform.print("${bb.platform.styled("!", "33", 1)} Deleted comments cannot be recovered.\n")?
+            if !bb.platform.confirm("Delete the comment?", false)? { fail bb.stop("deletion not confirmed") }
+        }
+        let _ = bb.api.call("DELETE", path, .None)?
+        if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("Comment deleted") }
+        return
+    }
+    let text = bb.platform.body_flag(call, bb.json.text_at(old, "content.raw"))? ?? bb.platform.edit_text(bb.json.text_at(old, "content.raw"))?
+    if text.trim().is_empty() { fail bb.stop("the comment can't be blank") }
+    let url = if last.is_some() {
+        bb.pulls.comment_url(pull, bb.api.call("PUT", path, .Some(bb.pulls.comment_body(text)))?)
+    } else {
+        pull.comment(text)?
+    }
+    bb.platform.print("$url\n")?
+}
+
+priv fn my_last_comment(pull: bb.pulls.PullRequest) -> Option<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    let mine = bb.json.text_at(bb.pulls.me()?, "uuid")
+    let last: Option<std.json.Value> = .None
+    for entry in pull.comments()? {
+        if bb.json.text_at(entry, "user.uuid") == mine { last = .Some(entry.clone()) }
+    }
+    last
+}
+
+pub fn review(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let kinds: Vec<str> = []
+    for kind in ["approve", "request-changes", "comment"] {
+        if call.on(kind) { kinds.push(kind.clone()) }
+    }
+    if kinds.len() > 1 { fail bb.misuse("need exactly one of --approve, --request-changes, or --comment") }
+    let body = bb.platform.body_flag(call, "")? ?? ""
+    if kinds.is_empty() {
+        if !body.is_empty() { fail bb.misuse("--body unsupported without --approve, --request-changes, or --comment") }
+        if !bb.platform.can_prompt() { fail bb.misuse("--approve, --request-changes, or --comment required when not running interactively") }
+        kinds.push(bb.platform.ask("What kind of review do you want to give, comment, approve or request-changes?", "comment")?)
+        if !(kinds[0] is "approve" | "request-changes" | "comment") { fail bb.stop("a review is comment, approve or request-changes, not ${bb.text.quoted(kinds[0])}") }
+        if bb.platform.confirm("Write a review body?", kinds[0] != "approve")? { body = bb.platform.edit_text("")? }
+    }
+    let kind = kinds[0].clone()
+    if body.trim().is_empty() && kind != "approve" { fail bb.misuse("body cannot be blank for $kind review") }
+    let pull = bb.pulls.find(call)?
+    // The verdict goes first: giving it twice is harmless, and commenting twice isn't.
+    if kind != "comment" { let _ = bb.api.call("POST", "${pull.api_path()}/$kind", .None)? }
+    if !body.trim().is_empty() { let _ = pull.comment(body)? }
+    match kind {
+        "approve" => bb.platform.done("Approved pull request ${pull.label()}"),
+        "comment" => std.sys.Stdio.eprintln("${bb.platform.styled("-", "90", 2)} Reviewed pull request ${pull.label()}"),
+        _ => std.sys.Stdio.eprintln("${bb.platform.styled("+", "31", 2)} Requested changes to pull request ${pull.label()}"),
+    }
+}
