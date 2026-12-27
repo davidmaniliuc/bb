@@ -55,7 +55,13 @@ priv fn read_pull_filter(call: bb.cli.Call) -> bb.pulls.Filter needs { bb.System
     }
     if call.text("base") is .Some(branch) { filter.conditions.push("destination.branch.name = ${bb.api.filter_word(branch)}") }
     if call.text("head") is .Some(branch) { filter.conditions.push("source.branch.name = ${bb.api.filter_word(branch)}") }
-    for (flag, field) in [("created", "created_on"), ("updated", "updated_on")] {
+    if one_of(call, "review", ["none", "required", "approved", "changes_requested"])? is .Some(review) { filter.review = review }
+    if call.text("reviewed-by") is .Some(who) { filter.reviewed_by = if who == "@me" { bb.json.text_at(bb.pulls.me()?, "uuid") } else { who } }
+    // An open pull request has no closing date.
+    if call.given("closed") { filter.states.retain({ state => state != "OPEN" }) }
+    if call.given("merged-at") { filter.states.retain({ state => state == "MERGED" }) }
+    if filter.states.is_empty() { fail bb.stop("an open pull request has no closing date; leave out `--state open`") }
+    for (flag, field) in [("created", "created_on"), ("updated", "updated_on"), ("closed", "closed_on"), ("merged-at", "closed_on")] {
         if call.text(flag) is .Some(text) {
             for condition in bitbucket_dates(field, text)? { filter.conditions.push(condition.clone()) }
         }

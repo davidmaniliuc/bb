@@ -6,6 +6,9 @@ pub struct Filter {
     states: Vec<str> = []
     conditions: Vec<str> = []
     author: str = ""
+    /// What the reviews say, in gh's words, and who gave one. These are checked on what comes back.
+    review: str = ""
+    reviewed_by: str = ""
 }
 
 /// gh's `closed` leaves merged ones in, because GitHub counts them as closed.

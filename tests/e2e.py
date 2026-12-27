@@ -1557,6 +1557,15 @@ class Workflow(Jira):
             self.bb("issue", "list", "--sprint", name)
             self.assertIn(condition, self.body()["jql"])
 
+    def test_boards(self):
+        self.agile("board/1", {"id": 1, "name": "Shop", "type": "scrum"})
+        self.agile("board/1/issue", {"total": 1, "issues": [issue()]})
+        self.assertEqual(self.bb("project", "list").stdout, "1\tShop\tscrum\n2\tOps\tkanban\n3\tTeam\tsimple\n")
+        self.assertEqual(self.bb("project", "list", "--format", "json", "-q", ".projects[0].title").stdout, "Shop\n")
+        self.assertIn("Active sprint: Sprint 4, until 2026-04-01\n", self.bb("project", "view", "1").stdout)
+        self.assertEqual(self.bb("project", "item-list", "1").stdout, "Task\tCart: it's broken!\tSHOP-12\tTo Do\tBo Li\n")
+        self.assertIn("several boards", self.bb("project", "view", code=1).stderr)
+
     def test_links(self):
         self.bb("issue", "create", "-t", "T", "-b", "", "--link", "relates to=3", "--link", "is cloned by=SHOP-4")
         self.assertEqual([(l["type"]["name"], l["inwardIssue"]["key"], l["outwardIssue"]["key"]) for l in self.sent("POST", "issueLink")], [("Relates", "SHOP-20", "SHOP-3"), ("Cloners", "SHOP-4", "SHOP-20")])
@@ -1692,6 +1701,16 @@ class Search(Jira):
         self.assertIn("! looked only in the 100 repositories that changed last, of 340", done.stderr)
         self.assertEqual(sum(s["path"].endswith("/pullrequests") for s in self.server.seen), 100)
 
+    def test_prs_by_review_and_closing_date(self):
+        refused = {"participants": [{"user": BO, "state": "changes_requested"}]}
+        self.answers["GET", PULLS] = {"values": [pull(), pull(13, **refused), pull(14, participants=[])], "size": 3}
+        ids = lambda *flags: [line.split("\t")[1] for line in self.bb("search", "prs", "-R", "acme/shop", *flags).stdout.splitlines()]
+        self.assertEqual((ids("--review", "approved"), ids("--review", "changes_requested"), ids("--review", "required")), (["12"], ["13"], ["14"]))
+        self.assertEqual((ids("--reviewed-by", "bo"), ids("--reviewed-by", "@me")), (["12", "13"], []))
+        self.assertEqual(self.last()["query"]["fields"], ["+values.participants,+values.reviewers"])
+        ids("--merged-at", ">=2026-01-01")
+        self.assertEqual((self.last()["query"]["state"], self.last()["query"]["q"]), (["MERGED"], ["closed_on >= 2026-01-01T00:00:00+00:00"]))
+
     def test_prs_refusals(self):
         self.assertIn("specify search keywords or flags", self.bb("search", "prs", code=1).stderr)
         self.assertIn("must be between 1 and 1000", self.bb("search", "prs", "x", "-L", "1001", code=1).stderr)
@@ -1788,6 +1807,102 @@ class Search(Jira):
         lines = shown.decode().replace("\r", "").splitlines()
         self.assertEqual(lines[0].split("│")[1], " Your Pull Requests")
         self.assertEqual({line.index("│") for line in lines if line}, {38})
+
+
+class Others(Work):
+    """Keys, branch restrictions, releases and snippets."""
+
+    def test_ssh_keys(self):
+        keys = "/users/%7Bana%7D/ssh-keys"
+        self.answers["GET", keys] = {"values": [{"uuid": "{k1}", "label": "Laptop", "key": "ssh-ed25519 AAAA", "created_on": "2026-03-10T12:00:00+00:00"}]}
+        self.answers["POST", keys] = (201, {})
+        self.assertEqual(self.bb("ssh-key", "list").stdout, "Laptop\tssh-ed25519 AAAA\t2026-03-10T12:00:00Z\t{k1}\tauthentication\n")
+        self.bb("ssh-key", "add", "-t", "Desk", stdin="ssh-ed25519 BBBB\n")
+        self.assertEqual(self.body(), {"key": "ssh-ed25519 BBBB", "label": "Desk"})
+        self.assertIn("is a private key", self.bb("ssh-key", "add", stdin="-----BEGIN OPENSSH PRIVATE KEY-----", code=1).stderr)
+        self.answers["GET", f"{keys}/%7Bk1%7D"] = {"label": "Laptop"}
+        self.answers["DELETE", f"{keys}/%7Bk1%7D"] = (204, None)
+        self.assertIn("--yes required", self.bb("ssh-key", "delete", "{k1}", code=1).stderr)
+        self.bb("ssh-key", "delete", "{k1}", "-y")
+        self.assertEqual(self.last()["method"], "DELETE")
+
+    def test_gpg_keys(self):
+        keys = "/users/%7Bana%7D/gpg-keys"
+        self.answers["GET", keys] = {"values": [{"key_id": "AB12", "fingerprint": "FFAB12", "name": "Work", "added_on": "2026-03-10T12:00:00+00:00", "expires_on": None}]}
+        self.answers["DELETE", f"{keys}/FFAB12"] = (204, None)
+        self.assertEqual(self.bb("gpg-key", "list").stdout, "Work\tAB12\tFFAB12\t2026-03-10T12:00:00Z\tNever\n")
+        self.bb("gpg-key", "delete", "ab12", "-y")
+        self.assertEqual(self.last()["method"], "DELETE")
+
+    def test_rulesets(self):
+        rules = [{"id": 1, "kind": "require_approvals_to_merge", "value": 2, "branch_match_kind": "glob", "pattern": "main"},
+                 {"id": 2, "kind": "push", "branch_match_kind": "glob", "pattern": "release/*", "users": [BO], "groups": [{"name": "Ops"}]},
+                 {"id": 3, "kind": "force", "branch_match_kind": "branching_model", "branch_type": "feature"}]
+        self.answers["GET", f"{REPO}/branch-restrictions"] = {"values": rules}
+        self.answers["GET", f"{REPO}/branch-restrictions/2"] = rules[1]
+        self.answers["GET", f"{REPO}/effective-branching-model"] = {"development": {"branch": {"name": "main"}}, "branch_types": [{"kind": "feature", "prefix": "feature/"}]}
+        self.assertEqual(self.bb("ruleset", "list").stdout, "1\tmain\tacme/shop (repo)\tactive\trequire_approvals_to_merge: 2\n2\trelease/*\tacme/shop (repo)\tactive\tpush (except bo, Ops)\n"
+                         "3\tfeature branches\tacme/shop (repo)\tactive\tforce\n")
+        self.assertEqual(self.bb("ruleset", "check", "release/1/x").stdout, "1 rules apply to branch release/1/x in repo acme/shop\n\n- push (except bo, Ops)\n")
+        self.assertIn("- force\n", self.bb("ruleset", "check", "feature/a").stdout)
+        self.assertIn("0 rules apply to branch dev ", self.bb("ruleset", "check", "dev").stdout)
+        self.assertIn("ID: 2\n", self.bb("ruleset", "view", "2").stdout)
+
+    def test_releases(self):
+        tag = {"name": "v1", "message": "First\n\nIt **works**.\n", "date": "2026-03-10T12:00:00+00:00", "target": {"hash": FULL}, "tagger": {"raw": "Bo <bo@x.io>"}}
+        self.answers["GET", f"{REPO}/refs/tags"] = {"values": [{**tag, "name": "v2", "message": "Added tag v2 for changeset 123"}, tag]}
+        self.answers["GET", f"{REPO}/refs/tags/v1"] = tag
+        files = [{"name": "v1__a.zip", "size": 3}, {"name": "v1__b.txt", "size": 4}, {"name": "v1.1__a.zip", "size": 5}, {"name": "old.zip", "size": 6}]
+        self.answers["GET", f"{REPO}/downloads"] = {"values": files}
+        self.assertEqual(self.bb("release", "list").stdout, "v2\tLatest\tv2\t2026-03-10T12:00:00Z\nFirst\t\tv1\t2026-03-10T12:00:00Z\n")
+        shown = self.bb("release", "view", "v1").stdout
+        self.assertTrue(shown.startswith("title:\tFirst\ntag:\tv1\n") and shown.endswith("asset:\ta.zip\nasset:\tb.txt\n--\nIt **works**.\n"), shown)
+        self.assertEqual(self.bb("release", "view", "v1", "--json", "assets,tagName", "-q", ".assets[].name").stdout, "a.zip\nb.txt\n")
+        self.answers["GET", f"{REPO}/downloads/v1__b.txt"] = (200, b"text", "text/plain")
+        self.bb("release", "download", "v1", "-p", "*.txt", "-D", "got")
+        self.assertEqual({p.name: p.read_text() for p in (self.repo / "got").iterdir()}, {"b.txt": "text"})
+
+        (self.repo / "app.zip").write_text("zip")
+        self.answers["GET", f"{REPO}/refs/branches/main"] = {"target": {"hash": FULL}}
+        self.answers["POST", f"{REPO}/refs/tags"] = (201, {"name": "v3"})
+        self.answers["POST", f"{REPO}/downloads"] = (201, None)
+        done = self.bb("release", "create", "v3", "app.zip", "-t", "Third", "-n", "Notes")
+        self.assertEqual(done.stdout, "https://bitbucket.org/acme/shop/src/v3\n")
+        made = [s for s in self.server.seen if s["method"] == "POST"]
+        self.assertEqual(json.loads(made[0]["body"]), {"name": "v3", "target": {"hash": FULL}, "message": "Third\n\nNotes"})
+        self.assertRegex(made[1]["body"], r'name="files"; filename="v3__app.zip"')
+        self.assertIn("exists already", self.bb("release", "create", "v1", "-n", "x", code=1).stderr)
+        (self.repo / "a.zip").write_text("zip")
+        self.assertIn("already exists: [a.zip]", self.bb("release", "upload", "v1", "a.zip", code=1).stderr)
+        self.bb("release", "upload", "v1", "a.zip", "--clobber")
+        for name in ("downloads/v1__a.zip", "downloads/v1__b.txt", "refs/tags/v1"):
+            self.answers["DELETE", f"{REPO}/{name}"] = (204, None)
+        self.assertIn("--cleanup-tag", self.bb("release", "delete", "v1", "-y", code=1).stderr)
+        self.bb("release", "delete", "v1", "-y", "--cleanup-tag")
+        self.assertEqual([s["path"].rsplit("/", 1)[1] for s in self.server.seen if s["method"] == "DELETE"], ["v1__a.zip", "v1__b.txt", "v1"])
+
+    def test_gists(self):
+        gist = {"id": 7, "title": "Notes", "is_private": True, "creator": ANA, "updated_on": "2026-03-10T12:00:00+00:00", "files": {"a.md": {}, "b.py": {}},
+                "links": {"html": {"href": "https://bitbucket.org/snippets/acme/xYz/notes"}}}
+        self.env["BB_WORKSPACE"] = "acme"
+        self.answers["GET", "/snippets/acme"] = {"values": [gist, {**gist, "creator": BO}]}
+        self.answers["GET", "/snippets/acme/xYz"] = gist
+        self.answers["GET", "/snippets/acme/xYz/files/a.md"] = (200, b"# A\n", "text/plain")
+        self.answers["GET", "/snippets/acme/xYz/files/b.py"] = (200, b"b", "text/plain")
+        self.assertEqual(self.bb("gist", "list").stdout, "acme/xYz\tNotes\tsecret\t2026-03-10T12:00:00Z\n")
+        for name in ("xYz", "acme/xYz", "https://bitbucket.org/snippets/acme/xYz/notes"):
+            self.assertEqual(self.bb("gist", "view", name).stdout, "Notes\n\na.md\n\n# A\n\nb.py\n\nb\n")
+        self.assertEqual(self.bb("gist", "view", "xYz", "-f", "b.py").stdout, "b")
+        self.answers["POST", "/snippets/acme"] = (201, gist)
+        self.assertEqual(self.bb("gist", "create", "-d", "Hi", "-f", "x.txt", stdin='say "hi"; ok\n').stdout, "https://bitbucket.org/snippets/acme/xYz/notes\n")
+        sent = self.last()["body"]
+        self.assertRegex(sent, r'name="is_private"\r\n\r\ntrue\r\n')
+        self.assertRegex(sent, r'name="file"; filename="x.txt"[\s\S]*\r\n\r\nsay "hi"; ok\n\r\n')
+        self.answers["PUT", "/snippets/acme/xYz"] = gist
+        self.bb("gist", "edit", "xYz", "-r", "b.py")
+        self.assertEqual(self.body(), {"files": {"b.py": None}})
+        self.answers["DELETE", "/snippets/acme/xYz"] = (204, None)
+        self.bb("gist", "delete", "xYz", "--yes")
 
 
 class Settings(Work):

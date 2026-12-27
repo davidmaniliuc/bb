@@ -1,0 +1,177 @@
+/// `bb gist`: Bitbucket's snippets, which belong to a workspace. Their ID is `WORKSPACE/ID`.
+namespace bb.commands.gist
+
+priv struct Gist {
+    path: str
+    data: std.json.Value
+}
+
+/// Reads `ID`, `WORKSPACE/ID` or a snippet's address, and answers its place in the API.
+priv fn place(text: str) -> str needs { bb.System } fails { bb.Stop } {
+    let word = text.clone()
+    if text.contains("://") {
+        let (_, after) = bb.text.cut(text, "://${bb.HOST}/snippets/")
+        word = after ?? fail bb.stop("${bb.text.quoted(text)} isn't a snippet on ${bb.HOST}")
+    }
+    let parts = word.split("/")
+    if parts.contains("") { fail bb.stop("invalid gist ID: ${bb.text.quoted(text)}") }
+    let (workspace, id) = if parts.len() == 1 { (bb.repo.own_workspace()?, parts[0].clone()) } else { (parts[0].clone(), parts[1].clone()) }
+    "snippets/${bb.api.escaped(workspace)}/${bb.api.escaped(id)}"
+}
+
+priv fn chosen(call: bb.cli.Call) -> Gist needs { bb.System } fails { bb.Stop } {
+    if call.args.is_empty() { fail bb.misuse("gist ID or URL required when not running interactively") }
+    let path = place(call.args[0])?
+    Gist { data: bb.api.call("GET", path, .None)?, path }
+}
+
+priv fn id_of(data: std.json.Value) -> str {
+    let workspace = bb.json.text_at(data, "workspace.slug")
+    let parts = bb.json.text_at(data, "links.html.href").split("/snippets/")
+    if parts.len() == 2 {
+        let words = parts[1].split("/")
+        if words.len() > 1 { return "${words[0]}/${words[1]}" }
+    }
+    if workspace.is_empty() { bb.json.text_at(data, "id") } else { "$workspace/${bb.json.text_at(data, "id")}" }
+}
+
+priv fn files_of(data: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if bb.json.value_at(data, "files") is .Object { keys, .. } {
+        for i in 0..keys.len() { out.push(keys[i].clone()) }
+    }
+    out
+}
+
+pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "10") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    if call.on("public") && call.on("secret") { fail bb.misuse("specify only one of `--public` or `--secret`") }
+    let mine = bb.json.text_at(bb.pulls.me()?, "uuid")
+    let workspaces: Vec<str> = if std.sys.Env.var_non_empty("BB_WORKSPACE") is .Some(name) { [name] } else { bb.repo.own_workspaces()? }
+    let all: Vec<std.json.Value> = []
+    for page in bb.pulls.read_each(["snippets/${bb.api.escaped(w)}?role=contributor&pagelen=100" for w in workspaces], 1000)? {
+        for data in page.items {
+            let is_private = bb.json.text_at(data, "is_private") == "true"
+            if bb.json.text_at(data, "creator.uuid") == mine && !(call.on("public") && is_private) && !(call.on("secret") && !is_private) { all.push(data.clone()) }
+        }
+    }
+    all.sort_by({ a, b => std.text.cmp(bb.text.utc(bb.json.text_at(b, "updated_on")), bb.text.utc(bb.json.text_at(a, "updated_on"))) })
+    all.truncate(limit)
+    if all.is_empty() { return bb.platform.nothing("no gists found") }
+    let table = bb.output.Table { headers: ["id", "description", "visibility", "updated"] }
+    for data in all {
+        let is_private = bb.json.text_at(data, "is_private") == "true"
+        table.rows.push([bb.output.plain(id_of(data)), bb.output.Cell { text: bb.text.one_line(bb.json.text_at(data, "title")), style: "1" },
+            bb.output.Cell { text: if is_private { "secret" } else { "public" }, style: if is_private { "31" } else { "32" } }, bb.output.time_cell(bb.json.text_at(data, "updated_on"))])
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn Gist.read(g: Gist, name: str) -> std.bytes.Bytes needs { bb.System } fails { bb.Stop } {
+    let url = bb.api.url("${g.path}/files/${bb.api.escaped(name)}")?
+    let answer = bb.api.send(bb.api.Request { url: url.clone() }, bb.api.credential()?)?
+    bb.api.check_status(answer, url)?
+    answer.body.clone()
+}
+
+pub fn view(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    let gist = chosen(call)?
+    if call.on("web") { return bb.platform.open_browser(bb.json.text_at(gist.data, "links.html.href"))? }
+    let names = files_of(gist.data)
+    if call.on("files") { return bb.platform.print("${std.text.join(names, "\n")}\n")? }
+    if call.text("filename") is .Some(name) {
+        if !names.contains(name) { fail bb.stop("gist has no such file: ${bb.text.quoted(name)}") }
+        names = [name]
+    }
+    let title = bb.json.text_at(gist.data, "title")
+    if !title.is_empty() && !call.given("filename") { bb.platform.print("$title\n\n")? }
+    let tty = std.sys.Stdio.is_tty(1)
+    for i in 0..names.len() {
+        if names.len() > 1 { bb.platform.print("${if i > 0 { "\n" } else { "" }}${bb.platform.styled(names[i], "90", 1)}\n\n")? }
+        let bytes = gist.read(names[i])?
+        let text = std.text.from_utf8_lossy(bytes.view_of())
+        if tty && !call.on("raw") && names[i].lower().ends_with(".md") {
+            bb.platform.print("${bb.output.markdown(text)}\n")?
+        } else {
+            bb.platform.print(if tty { text.replace("\u{1b}", "^[") } else { text })?
+            if !text.ends_with("\n") && (tty || names.len() > 1) { bb.platform.print("\n")? }
+        }
+    }
+}
+
+priv fn base_name(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The answer to a form sent to `path`.
+priv fn send_form(method: str, path: str, parts: Vec<bb.api.Part>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let url = bb.api.url(path)?
+    let answer = bb.api.send(bb.api.Request { method: method.clone(), url: url.clone(), body: .Form { parts: parts.clone() } }, bb.api.credential()?)?
+    bb.api.check_status(answer, url)?
+    answer.json()
+}
+
+pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let from_stdin = call.args.is_empty() || call.args.contains("-")
+    if call.args.is_empty() && std.sys.Stdio.is_tty(0) { fail bb.misuse("no filenames passed and nothing on STDIN") }
+    let parts: Vec<bb.api.Part> = [.Text { field: "title", value: call.text("desc") ?? "" }, .Text { field: "is_private", value: "${!call.on("public")}" }]
+    for path in call.args {
+        if path == "-" { continue }
+        if !(std.sys.Fs.exists(path) ?? false) { fail bb.stop("failed to read file $path: no such file") }
+        parts.push(.File { field: "file", path: path.clone(), name: base_name(path) })
+    }
+    if from_stdin {
+        let text = bb.platform.read_text_file("-")?
+        if text.trim().is_empty() { fail bb.stop("a gist file cannot be blank") }
+        parts.push(.Inline { field: "file", name: call.text("filename") ?? "snippet.txt", value: text })
+    }
+    let made = send_form("POST", "snippets/${bb.api.escaped(bb.repo.own_workspace()?)}", parts)?
+    let address = bb.json.text_at(made, "links.html.href")
+    if std.sys.Stdio.is_tty(2) { bb.platform.done("Created ${if call.on("public") { "public" } else { "secret" }} gist ${id_of(made)}") }
+    if call.on("web") { return bb.platform.open_browser(address)? }
+    bb.platform.print("$address\n")?
+}
+
+pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    if !["add", "desc", "remove"].any({ flag => call.given(flag) }) { fail bb.misuse("say what to change with `--add`, `--remove` or `--desc`") }
+    let gist = chosen(call)?
+    let parts: Vec<bb.api.Part> = []
+    if call.text("desc") is .Some(text) { parts.push(.Text { field: "title", value: text }) }
+    if call.text("add") is .Some(path) {
+        if !(std.sys.Fs.exists(path) ?? false) { fail bb.stop("failed to read file $path: no such file") }
+        parts.push(.File { field: "file", path: path.clone(), name: base_name(path) })
+    }
+    if call.text("remove") is .Some(name) {
+        if !files_of(gist.data).contains(name) { fail bb.stop("gist has no file ${bb.text.quoted(name)}") }
+        let _ = bb.api.call("PUT", gist.path, .Some(bb.json.object([("files", bb.json.object([(name, std.json.Value.Null)]))])))?
+    }
+    if !parts.is_empty() { let _ = send_form("PUT", gist.path, parts)? }
+}
+
+pub fn delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let gist = chosen(call)?
+    if !call.on("yes") {
+        if !bb.platform.can_prompt() { fail bb.misuse("--yes required when not running interactively") }
+        if !bb.platform.confirm("Delete ${bb.text.quoted(bb.json.text_at(gist.data, "title"))} gist?", false)? { fail bb.silent(bb.EXIT_CANCEL) }
+    }
+    let _ = bb.api.call("DELETE", gist.path, .None)?
+    if std.sys.Stdio.is_tty(1) { bb.platform.removed("Gist ${bb.text.quoted(bb.json.text_at(gist.data, "title"))} deleted") }
+}
+
+pub fn clone(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let gist = chosen(call)?
+    let protocol = bb.account.git_protocol()?
+    for link in bb.json.list_at(gist.data, "links.clone") {
+        if bb.json.text_at(link, "name") != protocol { continue }
+        let parts = gist.path.split("/")
+        let has_folder = call.args.len() > 1 && !call.args[1].starts_with("-")
+        let folder = if has_folder { call.args[1].clone() } else { parts[parts.len() - 1].clone() }
+        return bb.platform.git_clone(bb.json.text_at(link, "href"), folder, call.args.slice(if has_folder { 2 } else { 1 }, call.args.len()))?
+    }
+    fail bb.stop("Bitbucket gives no $protocol address for this snippet")
+}

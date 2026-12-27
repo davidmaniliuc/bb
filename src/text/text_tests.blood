@@ -27,3 +27,9 @@ test "a duration is written the way Go does" {
     assert elapsed("2026-03-10T12:00:00Z", "2026-03-10T13:02:03Z") == "1h2m3s"
     assert elapsed("2026-03-10T12:00:00Z", "") == ""
 }
+
+test "patterns fit whole names" {
+    for case in [("main", "main", true), ("main", "main2", false), ("release/*", "release/1/x", true), ("*.zip", "a.zip.sig", false), ("*a*b", "xaab", true), ("v?", "vé", true), ("*", "", true), ("", "x", false)] {
+        assert fits(case.0, case.1) == case.2
+    }
+}

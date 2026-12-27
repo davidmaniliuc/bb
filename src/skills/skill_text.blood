@@ -118,12 +118,25 @@ bb api repositories/{workspace}/{repo}/refs/tags --paginate --jq '.values[].name
 `{workspace}`, `{repo}` and `{branch}` are filled in from the current repository. Lists are under `.values`, not at the top as on GitHub.
 Fields make it a POST, so add `--method GET` to send them as a query.
 
+## Releases, snippets and rules
+
+```sh
+bb release create v1.2.0 dist/app.zip --title "1.2.0" --notes-file notes.md
+bb release download v1.2.0 --pattern "*.zip" --dir dist
+bb gist create notes.md --desc "Deploy notes"
+bb ruleset check main
+bb search prs --review changes_requested --repo WORKSPACE/REPO
+bb project item-list 7 --format json
+```
+
 ## Differences from gh
 
 - `closed` includes declined and superseded pull requests. A declined one can't be reopened.
 - Pull requests have reviewers but no labels, assignees, milestones or projects.
 - No `--template` yet; use `--json` with `--jq`.
-- `gist`, `release`, `ruleset`, `ssh-key` and `gpg-key` don't work yet.
+- A release is a tag with a message, and its files are repository downloads named `TAG__NAME`. There are no drafts or pre-releases, and `bb release delete` needs `--cleanup-tag`.
+- A gist is a Bitbucket snippet, and its ID is `WORKSPACE/ID`. A ruleset is a branch restriction.
+- `bb project` reads Jira's boards: `list`, `view` and `item-list`.
 
 Exit codes: 0 success, 1 failure, 2 cancelled, 4 not logged in, 8 checks still running (`bb pr checks`).
 "#

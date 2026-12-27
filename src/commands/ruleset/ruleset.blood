@@ -1,0 +1,83 @@
+/// `bb ruleset`: a repository's branch restrictions. Each one is a rule for the branches it matches.
+namespace bb.commands.ruleset
+
+priv fn rules_of(repo: bb.repo.Repo) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    bb.api.pages("${repo.api_path()}/branch-restrictions?pagelen=100", 10000)?.items
+}
+
+priv fn page_of(repo: bb.repo.Repo) -> str { "${repo.web_url()}/admin/branch-restrictions" }
+
+/// The branches a rule is for: a pattern, or a type of the branching model.
+priv fn target(rule: std.json.Value) -> str {
+    if bb.json.text_at(rule, "branch_match_kind") == "branching_model" { "${bb.json.text_at(rule, "branch_type")} branches" } else { bb.json.text_at(rule, "pattern") }
+}
+
+/// The rule in words: `require_approvals_to_merge: 2`, and who is exempt.
+priv fn wording(rule: std.json.Value) -> str {
+    let out = bb.json.text_at(rule, "kind")
+    let value = bb.json.text_at(rule, "value")
+    if !value.is_empty() { out.push(": $value") }
+    let exempt = [bb.pulls.login_of(u) for u in bb.json.list_at(rule, "users")]
+    for group in bb.json.list_at(rule, "groups") { exempt.push(bb.json.text_at(group, "name")) }
+    if !exempt.is_empty() { out.push(" (except ${std.text.join(exempt, ", ")})") }
+    out
+}
+
+pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    let repo = bb.repo.base_repo(call)?
+    if call.on("web") { return bb.platform.open_browser(page_of(repo))? }
+    let rules = rules_of(repo)?
+    if rules.is_empty() { return bb.platform.nothing("no rulesets found in ${repo.full_name()}") }
+    let shown = rules.slice(0, std.num.min(limit, rules.len()))
+    if std.sys.Stdio.is_tty(1) { bb.platform.print("\nShowing ${shown.len()} of ${rules.len()} rulesets in ${repo.full_name()}\n\n")? }
+    let table = bb.output.Table { headers: ["id", "name", "source", "status", "rules"] }
+    for rule in shown {
+        table.rows.push([bb.output.Cell { text: bb.json.text_at(rule, "id"), style: "36" }, bb.output.Cell { text: target(rule), style: "1" },
+            bb.output.plain("${repo.full_name()} (repo)"), bb.output.plain("active"), bb.output.plain(wording(rule))])
+    }
+    bb.output.print_table(table)?
+}
+
+pub fn view(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    let repo = bb.repo.base_repo(call)?
+    if call.on("web") { return bb.platform.open_browser(page_of(repo))? }
+    let id = if !call.args.is_empty() { call.args[0].clone() } else {
+        if !bb.platform.can_prompt() { fail bb.misuse("a ruleset ID must be provided when not running interactively") }
+        let rules = rules_of(repo)?
+        if rules.is_empty() { fail bb.stop("no rulesets found in ${repo.full_name()}") }
+        bb.json.text_at(rules[bb.platform.choose("Which ruleset would you like to view?", ["${bb.json.text_at(r, "id")}: ${target(r)} | ${wording(r)}" for r in rules])?], "id")
+    }
+    let _ = std.num.parse_u64(id) catch { _ => fail bb.misuse("invalid value for ruleset ID: $id is not an integer") }
+    let rule = bb.api.call("GET", "${repo.api_path()}/branch-restrictions/$id", .None)?
+    bb.platform.print("\n${bb.platform.styled(target(rule), "1", 1)}\nID: ${bb.platform.styled(id, "36", 1)}\nSource: ${repo.full_name()} (Repository)\nEnforcement: ${bb.platform.styled("Active", "32", 1)}\n\n${bb.platform.styled("Rules", "1", 1)}\n- ${wording(rule)}\n")?
+}
+
+pub fn check(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    if call.on("default") && !call.args.is_empty() { fail bb.misuse("specify only one of `--default` or a branch name") }
+    let repo = bb.repo.base_repo(call)?
+    if call.on("web") { return bb.platform.open_browser(page_of(repo))? }
+    let branch = if call.on("default") { bb.json.text_at(bb.repo.details(repo)?, "mainbranch.name") } else if call.args.is_empty() { bb.repo.current_branch()? } else { call.args[0].clone() }
+    let rules = rules_of(repo)?
+    let needs_model = rules.any({ r => bb.json.text_at(r, "branch_match_kind") == "branching_model" })
+    let kinds: Vec<str> = if needs_model { types_of(bb.api.call("GET", "${repo.api_path()}/effective-branching-model", .None)?, branch) } else { [] }
+    let found = [wording(r) for r in rules if (if bb.json.text_at(r, "branch_match_kind") == "branching_model" { kinds.contains(bb.json.text_at(r, "branch_type")) } else { bb.text.fits(bb.json.text_at(r, "pattern"), branch) })]
+    bb.platform.print("${found.len()} rules apply to branch $branch in repo ${repo.full_name()}\n")?
+    if !found.is_empty() { bb.platform.print("\n${std.text.join(["- $rule" for rule in found], "\n")}\n")? }
+}
+
+/// What `branch` is in the repository's branching model.
+priv fn types_of(model: std.json.Value, branch: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in ["development", "production"] {
+        if bb.json.text_at(model, "$kind.branch.name") == branch { out.push(kind.clone()) }
+    }
+    for kind in bb.json.list_at(model, "branch_types") {
+        let prefix = bb.json.text_at(kind, "prefix")
+        if !prefix.is_empty() && branch.starts_with(prefix) { out.push(bb.json.text_at(kind, "kind")) }
+    }
+    out
+}

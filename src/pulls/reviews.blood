@@ -1,0 +1,27 @@
+namespace bb.pulls
+
+/// Keeps the pull requests whose reviews say `wanted`, in gh's words. Bitbucket's lists can carry
+/// the reviews, but its filter language isn't documented to search them.
+pub fn has_review(data: std.json.Value, wanted: str) -> bool {
+    let (approved, refused) = (false, false)
+    for person in bb.json.list_at(data, "participants") {
+        match bb.json.text_at(person, "state") {
+            "approved" => approved = true,
+            "changes_requested" => refused = true,
+            _ => {},
+        }
+    }
+    match wanted {
+        "changes_requested" => refused,
+        "approved" => approved && !refused,
+        "required" => !approved && !refused && !bb.json.list_at(data, "reviewers").is_empty(),
+        _ => !approved && !refused,
+    }
+}
+
+/// Whether `who`, a UUID or a name, gave a verdict on it.
+pub fn is_reviewed_by(data: std.json.Value, who: str) -> bool {
+    bb.json.list_at(data, "participants").any({ person =>
+        !bb.json.text_at(person, "state").is_empty() && ["user.uuid", "user.nickname", "user.display_name"].any({ key => bb.json.text_at(person, key).lower() == who.lower() })
+    })
+}

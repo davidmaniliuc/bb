@@ -1,0 +1,76 @@
+/// `bb ssh-key` and `bb gpg-key`: the public keys of the user's account.
+namespace bb.commands.key
+
+/// Where the user's keys of `kind`, `ssh` or `gpg`, are in the API.
+priv fn place(kind: str) -> str needs { bb.System } fails { bb.Stop } {
+    "users/${bb.api.escaped(bb.json.text_at(bb.pulls.me()?, "uuid"))}/$kind-keys"
+}
+
+priv fn cell(text: str) -> bb.output.Cell { bb.output.plain(text) }
+
+pub fn ssh_list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    no_operands(call)?
+    let keys = bb.api.pages("${place("ssh")?}?pagelen=100", 10000)?.items
+    if keys.is_empty() { fail bb.stop("no SSH keys present in the Bitbucket account") }
+    let tty = std.sys.Stdio.is_tty(1)
+    let table = bb.output.Table { headers: if tty { ["title", "id", "key", "type", "added"] } else { [] } }
+    for key in keys {
+        let title = cell(bb.json.text_at(key, "label"))
+        let id = cell(bb.json.text_at(key, "uuid"))
+        let text = cell(bb.json.text_at(key, "key"))
+        let added = bb.output.time_cell(bb.json.text_at(key, "created_on"))
+        table.rows.push(if tty { [title, id, text, cell("authentication"), added] } else { [title, text, added, id, cell("authentication")] })
+    }
+    bb.output.print_table(table)?
+}
+
+pub fn gpg_list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    no_operands(call)?
+    let keys = bb.api.pages("${place("gpg")?}?pagelen=100", 10000)?.items
+    if keys.is_empty() { fail bb.stop("no GPG keys present in the Bitbucket account") }
+    let table = bb.output.Table { headers: ["name", "key id", "fingerprint", "added", "expires"] }
+    for key in keys {
+        let expires = bb.json.text_at(key, "expires_on")
+        table.rows.push([cell(bb.json.text_at(key, "name")), cell(bb.json.text_at(key, "key_id")), cell(bb.json.text_at(key, "fingerprint")),
+            bb.output.time_cell(bb.json.text_at(key, "added_on")), cell(if expires.is_empty() { "Never" } else { bb.text.cut(expires, "T").0 })])
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn no_operands(call: bb.cli.Call) fails { bb.Stop } {
+    if !call.args.is_empty() { fail bb.misuse("unknown argument ${bb.text.quoted(call.args[0])}") }
+}
+
+pub fn add(call: bb.cli.Call, kind: str) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    if call.args.is_empty() && std.sys.Stdio.is_tty(0) { fail bb.misuse("public key file missing") }
+    let path = if call.args.is_empty() { "-" } else { call.args[0].clone() }
+    let key = bb.platform.read_text_file(path)?.trim()
+    if key.contains("PRIVATE KEY") { fail bb.stop("$path is a private key; pass the public one") }
+    let name = if kind == "ssh" { "label" } else { "name" }
+    let request: Vec<(str, std.json.Value)> = [("key", bb.json.string(key))]
+    if call.text("title") is .Some(title) { request.push((name, bb.json.string(title))) }
+    let _ = bb.api.call("POST", place(kind)?, .Some(bb.json.object(request)))?
+    bb.platform.told("Public key added to your account")?
+}
+
+pub fn delete(call: bb.cli.Call, kind: str) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    let folder = place(kind)?
+    let id = call.args[0].clone()
+    let title = id.clone()
+    if kind == "ssh" {
+        title = bb.json.text_at(bb.api.call("GET", "$folder/${bb.api.escaped(id)}", .None)?, "label")
+    } else {
+        // `gpg-key list` shows both a key's ID and its fingerprint, and the API takes the second.
+        let found = [k.clone() for k in bb.api.pages("$folder?pagelen=100", 10000)?.items if bb.json.text_at(k, "key_id").lower() == id.lower() || bb.json.text_at(k, "fingerprint").lower() == id.lower()]
+        if found.is_empty() { fail bb.stop("unable to delete GPG key $id: either the GPG key is not found or it is not owned by you") }
+        id = bb.json.text_at(found[0], "fingerprint")
+    }
+    if !call.on("yes") {
+        if !bb.platform.can_prompt() { fail bb.misuse("--yes required when not running interactively") }
+        if !bb.platform.confirm("Delete the ${kind.upper()} key ${bb.text.quoted(title)}?", false)? { fail bb.stop("deletion not confirmed") }
+    }
+    let _ = bb.api.call("DELETE", "$folder/${bb.api.escaped(id)}", .None)?
+    if std.sys.Stdio.is_tty(1) { bb.platform.done("${kind.upper()} key ${bb.text.quoted(title)} deleted from your account") }
+}

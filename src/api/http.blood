@@ -4,8 +4,16 @@ pub enum Body {
     None
     Text { bytes: std.bytes.Bytes }
     File { path: str }
-    /// Files of a form, each as its `file` field.
-    Files { paths: Vec<str> }
+    Form { parts: Vec<Part> }
+}
+
+/// One field of a form.
+pub enum Part {
+    Text { field: str, value: str }
+    /// The file at `path`, under the name `name`.
+    File { field: str, path: str, name: str }
+    /// A file whose text bb has.
+    Inline { field: str, name: str, value: str }
 }
 
 pub struct Request {
@@ -85,13 +93,19 @@ priv fn curl_config(request: Request, who: bb.account.Credential) -> std.bytes.B
         .None => {},
         .Text(bytes) => option(mut out, "data-raw", bytes.view_of())?,
         .File(path) => option(mut out, "data-binary", "@$path")?,
-        .Files(paths) => for path in paths {
-            // The quotes let a name have the commas and semicolons that curl splits on.
-            option(mut out, "form", "file=@\"${path.replace("\\", "\\\\").replace("\"", "\\\"")}\"")?
+        .Form(parts) => for part in parts {
+            match part {
+                .Text { field, value } => option(mut out, "form-string", "$field=$value")?,
+                .File { field, path, name } => option(mut out, "form", "$field=@${in_quotes(path)};filename=${in_quotes(name)}")?,
+                .Inline { field, name, value } => option(mut out, "form", "$field=${in_quotes(value)};filename=${in_quotes(name)}")?,
+            }
         },
     }
     out
 }
+
+/// curl splits a form's field on commas and semicolons, unless they are between quotes.
+priv fn in_quotes(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
 
 /// One `name = "value"` line, with the value escaped the way curl reads it.
 priv fn option(mut out: std.bytes.Bytes, name: str, value: [u8]) fails { bb.Stop } {

@@ -1,0 +1,266 @@
+/// `bb release`: Bitbucket has tags and a page of downloads, and no releases. A release is a tag
+/// whose message has the title and the notes. Its files are downloads called `TAG__NAME`.
+namespace bb.commands.release
+
+priv const MARK: str = "__"
+
+priv struct Release {
+    repo: bb.repo.Repo
+    tag: str
+    data: std.json.Value
+}
+
+priv struct Asset {
+    /// Its name in the downloads, which starts with the tag.
+    stored: str
+    name: str
+    size: u64
+    created_on: str
+}
+
+priv fn tag_path(repo: bb.repo.Repo, tag: str) -> str { "${repo.api_path()}/refs/tags/${bb.api.escaped(tag)}" }
+
+priv fn load(repo: bb.repo.Repo, tag: str) -> Option<Release> needs { bb.System } fails { bb.Stop } {
+    let path = tag_path(repo, tag)
+    let answer = bb.api.send_json("GET", path, .None)?
+    if answer.status == 404 { return .None }
+    bb.api.check_status(answer, bb.api.url(path)?)?
+    .Some(Release { repo: repo.clone(), tag: tag.clone(), data: answer.json() })
+}
+
+priv fn newest(repo: bb.repo.Repo, limit: u64, is_oldest_first: bool) -> Vec<Release> needs { bb.System } fails { bb.Stop } {
+    let sort = if is_oldest_first { "target.date" } else { "-target.date" }
+    [Release { repo: repo.clone(), tag: bb.json.text_at(data, "name"), data: data.clone() } for data in bb.api.pages("${repo.api_path()}/refs/tags?pagelen=100&sort=$sort", limit)?.items]
+}
+
+/// The release of the first argument, or the newest one.
+priv fn chosen(call: bb.cli.Call) -> Release needs { bb.System } fails { bb.Stop } {
+    let repo = bb.repo.base_repo(call)?
+    if call.args.is_empty() {
+        let all = newest(repo, 1, false)?
+        if all.is_empty() { fail bb.stop("release not found") }
+        return all[0].clone()
+    }
+    load(repo, call.args[0])? ?? fail bb.stop("release not found")
+}
+
+priv fn Release.message(r: Release) -> str {
+    let text = bb.json.text_at(r.data, "message").trim()
+    // Bitbucket writes this itself when there is nothing to say.
+    if text.starts_with("Added tag ${r.tag} for changeset") { "" } else { text }
+}
+
+priv fn Release.title(r: Release) -> str {
+    let first = bb.text.cut(r.message(), "\n").0.trim()
+    if first.is_empty() { r.tag.clone() } else { first }
+}
+
+priv fn Release.notes(r: Release) -> str { (bb.text.cut(r.message(), "\n").1 ?? "").trim() }
+
+priv fn Release.date(r: Release) -> str {
+    let own = bb.json.text_at(r.data, "date")
+    if own.is_empty() { bb.json.text_at(r.data, "target.date") } else { own }
+}
+
+priv fn Release.author(r: Release) -> str {
+    for key in ["tagger", "target.author"] {
+        let person = bb.json.value_at(r.data, key)
+        let name = bb.pulls.login_of(bb.json.value_at(person, "user"))
+        if !name.is_empty() { return name }
+        let raw = bb.text.cut(bb.json.text_at(person, "raw"), " <").0
+        if !raw.is_empty() { return raw }
+    }
+    ""
+}
+
+priv fn Release.url(r: Release) -> str { "${r.repo.web_url()}/src/${bb.api.escaped(r.tag)}" }
+
+/// A tag may have slashes, and a download's name can't.
+priv fn Release.prefix(r: Release) -> str { "${r.tag.replace("/", "-")}$MARK" }
+
+priv fn Release.assets(r: Release) -> Vec<Asset> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<Asset> = []
+    for data in bb.api.pages("${r.repo.api_path()}/downloads?pagelen=100", 100000)?.items {
+        let stored = bb.json.text_at(data, "name")
+        if stored.starts_with(r.prefix()) {
+            out.push(Asset { name: stored[r.prefix().len()..].clone(), stored, size: std.num.parse_u64(bb.json.text_at(data, "size")) ?? 0, created_on: bb.json.text_at(data, "created_on") })
+        }
+    }
+    out
+}
+
+pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    let order = call.text("order") ?? "desc"
+    if !(order is "asc" | "desc") { fail bb.misuse("invalid argument ${bb.text.quoted(order)} for \"-O, --order\" flag: valid values are {asc|desc}") }
+    let repo = bb.repo.base_repo(call)?
+    let all = newest(repo, limit, order == "asc")?
+    let latest = if order == "desc" { all.clone() } else { newest(repo, 1, false)? }
+    let last = if latest.is_empty() { "" } else { latest[0].tag.clone() }
+    if wanted is .Some(fields) {
+        return bb.output.print_json(bb.json.array([bb.json.object([(name.clone(), if name == "isLatest" { bb.json.boolean(r.tag == last) } else { field(r, name, []) }) for name in fields]) for r in all]), call)?
+    }
+    if all.is_empty() { return bb.platform.nothing("no releases found") }
+    let table = bb.output.Table { headers: ["title", "type", "tag name", "published"] }
+    for r in all {
+        table.rows.push([bb.output.Cell { text: bb.text.one_line(r.title()), style: "1" }, bb.output.Cell { text: if r.tag == last { "Latest" } else { "" }, style: "32" }, bb.output.plain(r.tag), bb.output.time_cell(r.date())])
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn field(r: Release, name: str, assets: Vec<Asset>) -> std.json.Value {
+    let archive = "https://${bb.HOST}/${r.repo.full_name()}/get/${bb.api.escaped(r.tag)}"
+    match name {
+        "tagName" | "id" => bb.json.string(r.tag),
+        "name" => bb.json.string(r.title()),
+        "body" => bb.json.string(r.notes()),
+        "createdAt" | "publishedAt" => bb.json.string(bb.text.utc(r.date())),
+        "isDraft" | "isPrerelease" | "isImmutable" => bb.json.boolean(false),
+        "author" => bb.json.object([("login", bb.json.string(r.author()))]),
+        "targetCommitish" => bb.json.string(bb.json.text_at(r.data, "target.hash")),
+        "url" => bb.json.string(r.url()),
+        "zipballUrl" => bb.json.string("$archive.zip"),
+        "tarballUrl" => bb.json.string("$archive.tar.gz"),
+        "assets" => bb.json.array([bb.json.object([
+            ("name", bb.json.string(a.name)), ("size", bb.json.number(a.size)), ("createdAt", bb.json.string(bb.text.utc(a.created_on))),
+            ("url", bb.json.string("${r.repo.web_url()}/downloads/${bb.api.escaped(a.stored)}")),
+        ]) for a in assets]),
+        _ => .Null,
+    }
+}
+
+pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    let r = chosen(call)?
+    if call.on("web") { return bb.platform.open_browser(r.url())? }
+    let assets = r.assets()?
+    if wanted is .Some(fields) { return bb.output.print_json(bb.json.object([(name.clone(), field(r, name, assets)) for name in fields]), call)? }
+    if !std.sys.Stdio.is_tty(1) {
+        let date = bb.text.utc(r.date())
+        bb.platform.print("title:\t${r.title()}\ntag:\t${r.tag}\ndraft:\tfalse\nprerelease:\tfalse\nimmutable:\tfalse\nauthor:\t${r.author()}\ncreated:\t$date\npublished:\t$date\nurl:\t${r.url()}\n")?
+        for a in assets { bb.platform.print("asset:\t${a.name}\n")? }
+        return bb.platform.print("--\n${r.notes()}\n")?
+    }
+    bb.platform.print("${bb.platform.styled(r.title(), "1", 1)}\n${bb.platform.styled("${r.author()} released this ${bb.text.ago(r.date(), std.sys.Clock.wall())}", "90", 1)}\n\n")?
+    if !r.notes().is_empty() { bb.platform.print("${bb.output.markdown(r.notes())}\n\n")? }
+    if !assets.is_empty() {
+        bb.platform.print("${bb.platform.styled("Assets", "1", 1)}\n")?
+        let table = bb.output.Table { headers: ["name", "size"] }
+        for a in assets { table.rows.push([bb.output.plain(a.name), bb.output.plain(bb.text.file_size(a.size))]) }
+        bb.output.print_table(table)?
+        bb.platform.print("\n")?
+    }
+    bb.platform.print("${bb.platform.styled("View on Bitbucket: ${r.url()}", "90", 1)}\n")?
+}
+
+pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.given("notes") && call.given("notes-file") { fail bb.misuse("specify only one of `--notes` or `--notes-file`") }
+    if call.args.is_empty() && !bb.platform.can_prompt() { fail bb.misuse("tag required when not running interactively") }
+    let files = readable(if call.args.is_empty() { [] } else { call.args.slice(1, call.args.len()) })?
+    let tag = if call.args.is_empty() { bb.platform.ask("Tag name", "")? } else { call.args[0].clone() }
+    if tag.trim().is_empty() { fail bb.stop("a release needs a tag") }
+    let notes = call.text("notes") ?? if call.text("notes-file") is .Some(path) { bb.platform.read_text_file(path)? } else { "" }
+    let repo = bb.repo.base_repo(call)?
+    let has_words = call.given("title") || !notes.is_empty()
+    let r = if load(repo, tag)? is .Some(old) {
+        if has_words { fail bb.stop("the tag $tag exists already, and Bitbucket can't change a tag's message; leave out the title and the notes to add files to it") }
+        if call.given("target") { fail bb.stop("the tag $tag exists already, so `--target` can't move it") }
+        old.clone()
+    } else {
+        if call.on("verify-tag") { fail bb.stop("tag $tag doesn't exist in the repo ${repo.full_name()}, aborting due to --verify-tag flag") }
+        let request: Vec<(str, std.json.Value)> = [("name", bb.json.string(tag)), ("target", bb.json.object([("hash", bb.json.string(bb.repo.resolve_ref(repo, call.text("target") ?? "")?))]))]
+        if has_words { request.push(("message", bb.json.string("${call.text("title") ?? tag}\n\n$notes".trim()))) }
+        Release { repo: repo.clone(), tag: tag.clone(), data: bb.api.call("POST", "${repo.api_path()}/refs/tags", .Some(bb.json.object(request)))? }
+    }
+    bb.platform.print("${r.url()}\n")?
+    send_files(r, files, false)?
+}
+
+/// Checks the files before anything is made.
+priv fn readable(paths: Vec<str>) -> Vec<str> needs { bb.System } fails { bb.Stop } {
+    for path in paths {
+        if !(std.sys.Fs.exists(path) ?? false) { fail bb.stop("no matches found for `$path`") }
+    }
+    paths.clone()
+}
+
+priv fn send_files(r: Release, files: Vec<str>, replacing: bool) needs { bb.System } fails { bb.Stop } {
+    if files.is_empty() { return }
+    let names = [base_name(path) for path in files]
+    if !replacing {
+        let taken = [a.name.clone() for a in r.assets()? if names.contains(a.name)]
+        if !taken.is_empty() { fail bb.stop("asset under the same name already exists: [${std.text.join(taken, " ")}]\nUse `bb release upload --clobber` to replace it") }
+    }
+    let parts: Vec<bb.api.Part> = [.File { field: "files", path: files[i].clone(), name: "${r.prefix()}${names[i]}" } for i in 0..files.len()]
+    let url = bb.api.url("${r.repo.api_path()}/downloads")?
+    bb.api.check_status(bb.api.send(bb.api.Request { method: "POST", url: url.clone(), body: .Form { parts } }, bb.api.credential()?)?, url)?
+}
+
+priv fn base_name(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}
+
+pub fn upload(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() < 2 { fail bb.stop("requires at least 2 arg(s), only received ${call.args.len()}") }
+    let files = readable(call.args.slice(1, call.args.len()))?
+    let r = chosen(call)?
+    send_files(r, files, call.on("clobber"))?
+    if std.sys.Stdio.is_tty(1) { bb.platform.print("Successfully uploaded ${bb.text.plural(files.len(), "asset")} to ${r.tag}\n")? }
+}
+
+pub fn download(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    let patterns = call.all("pattern")
+    if call.args.is_empty() && patterns.is_empty() { fail bb.misuse("`--pattern` is required when downloading the latest release") }
+    if call.given("dir") && call.given("output") { fail bb.misuse("specify only one of `--dir` or `--output`") }
+    if call.on("clobber") && call.on("skip-existing") { fail bb.misuse("specify only one of `--clobber` or `--skip-existing`") }
+    let r = chosen(call)?
+    let all = r.assets()?
+    let found = [a.clone() for a in all if patterns.is_empty() || patterns.any({ p => bb.text.fits(p, a.name) })]
+    if found.is_empty() { fail bb.stop(if all.is_empty() { "no assets to download" } else { "no assets match the file pattern" }) }
+    if call.given("output") && found.len() > 1 { fail bb.stop("unable to write more than one asset with `--output`, got ${found.len()} assets") }
+    for a in found {
+        let folder = call.text("dir") ?? "."
+        if call.on("skip-existing") && (std.sys.Fs.exists(call.text("output") ?? std.path.join(folder, a.name)) ?? false) { continue }
+        let url = bb.api.url("${r.repo.api_path()}/downloads/${bb.api.escaped(a.stored)}")?
+        let answer = bb.api.send(bb.api.Request { url: url.clone() }, bb.api.credential()?)?
+        bb.api.check_status(answer, url)?
+        if call.text("output") == .Some("-") { return bb.platform.print_bytes(answer.body.view_of())? }
+        // The name comes from the server, so it can't choose another folder.
+        let _ = bb.platform.save(answer.body.view_of(), call.text("output") ?? "$folder/", base_name(a.name), call.on("clobber"))?
+    }
+}
+
+priv fn confirmed(call: bb.cli.Call, question: str) needs { bb.System } fails { bb.Stop } {
+    if call.on("yes") || !bb.platform.can_prompt() { return }
+    if !bb.platform.confirm(question, false)? { fail bb.silent(bb.EXIT_CANCEL) }
+}
+
+priv fn drop_asset(r: Release, a: Asset) needs { bb.System } fails { bb.Stop } {
+    let _ = bb.api.call("DELETE", "${r.repo.api_path()}/downloads/${bb.api.escaped(a.stored)}", .None)?
+}
+
+pub fn delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    // The tag is all there is, so leaving it would leave the release.
+    if !call.on("cleanup-tag") { fail bb.stop("a release is only its tag on Bitbucket, so deleting it takes `--cleanup-tag`; `bb release delete-asset` deletes a file") }
+    let r = chosen(call)?
+    confirmed(call, "Delete release ${r.tag} and its tag in ${r.repo.full_name()}?")?
+    for a in r.assets()? { drop_asset(r, a)? }
+    let _ = bb.api.call("DELETE", tag_path(r.repo, r.tag), .None)?
+    if std.sys.Stdio.is_tty(1) { bb.platform.removed("Deleted release and tag ${r.tag}") }
+}
+
+pub fn delete_asset(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 2 { fail bb.stop("accepts 2 arg(s), received ${call.args.len()}") }
+    let r = chosen(call)?
+    let found = [a.clone() for a in r.assets()? if a.name == call.args[1]]
+    if found.is_empty() { fail bb.stop("asset ${call.args[1]} not found in release ${r.tag}") }
+    confirmed(call, "Delete asset ${call.args[1]} in release ${r.tag} in ${r.repo.full_name()}?")?
+    drop_asset(r, found[0])?
+    if std.sys.Stdio.is_tty(1) { bb.platform.removed("Deleted asset ${call.args[1]} from release ${r.tag}") }
+}

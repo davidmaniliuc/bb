@@ -6,9 +6,9 @@ It's at an early stage: every command below is tested against a stand-in for Bit
 
 | Works | Over |
 |---|---|
-| `pr`, `repo`, `browse`, `org`, `search code`, `search prs`, `search repos` | Bitbucket |
+| `pr`, `repo`, `release`, `gist`, `ruleset`, `ssh-key`, `gpg-key`, `browse`, `org`, `search code`, `search prs`, `search repos` | Bitbucket |
 | `run`, `workflow`, `cache`, `secret`, `variable` | Bitbucket Pipelines |
-| `issue`, `label list`, `search issues` | Jira Cloud |
+| `issue`, `sprint`, `project` (boards, to read), `label list`, `search issues` | Jira Cloud |
 | `status` | Both |
 | `auth`, `api`, `config`, `alias`, `extension`, `completion`, `skill install`, `update` | |
 

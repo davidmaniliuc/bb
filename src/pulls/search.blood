@@ -20,7 +20,11 @@ pub struct Found {
 /// with a `-` in front for the newest first.
 pub fn search(scope: Scope, filter: Filter, sort: str, limit: u64) -> Found needs { bb.System } fails { bb.Stop } {
     let params: Vec<(str, str)> = [("state", state.clone()) for state in filter.states]
-    params.push(("pagelen", "${std.num.min(limit, 50)}"))
+    let checks_reviews = !filter.review.is_empty() || !filter.reviewed_by.is_empty()
+    // How many of the first ones fit isn't known before they are read.
+    let depth = if checks_reviews { std.num.max(limit, 200) } else { limit }
+    params.push(("pagelen", "${std.num.min(depth, 50)}"))
+    if checks_reviews { params.push(("fields", "+values.participants,+values.reviewers")) }
     params.push(("sort", sort.clone()))
     let conditions = filter.conditions.clone()
     let places: Vec<str> = []
@@ -38,10 +42,13 @@ pub fn search(scope: Scope, filter: Filter, sort: str, limit: u64) -> Found need
     }
     if !conditions.is_empty() { params.push(("q", std.text.join(conditions, " AND "))) }
     let found = Found {}
-    for page in read_each([bb.api.with_query(place, params) for place in places], limit)? {
-        found.total += page.total
+    for page in read_each([bb.api.with_query(place, params) for place in places], depth)? {
+        if !checks_reviews { found.total += page.total }
         for data in page.items {
             let repo = bb.repo.repo_in(bb.json.value_at(data, "destination.repository")) ?? continue
+            if !filter.review.is_empty() && !has_review(data, filter.review) { continue }
+            if !filter.reviewed_by.is_empty() && !is_reviewed_by(data, filter.reviewed_by) { continue }
+            if checks_reviews { found.total += 1 }
             found.pulls.push(PullRequest { repo, data: data.clone() })
         }
     }

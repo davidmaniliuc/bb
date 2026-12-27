@@ -28,6 +28,11 @@ pub fn Attachment.file_name(a: Attachment) -> str {
     if last is "" | "." | ".." { "attachment-${a.id}" } else { last }
 }
 
+priv fn base_name(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}
+
 /// How a comment shows it: a picture in place, anything else as a link.
 pub fn Attachment.markup(a: Attachment) -> str {
     if a.kind.starts_with("image/") { "!${a.name}|thumbnail!" } else { "[^${a.name}]" }
@@ -56,7 +61,7 @@ pub fn Issue.attach(i: Issue, files: Vec<str>) -> Vec<Attachment> needs { bb.Sys
         url: i.site.url("${i.path()}/attachments")?,
         // Jira refuses an upload without it, to stop other websites from sending one.
         headers: ["X-Atlassian-Token: no-check", "Accept: application/json"],
-        body: .Files { paths: files.clone() },
+        body: .Form { parts: [.File { field: "file", path: path.clone(), name: base_name(path) } for path in files] },
     }
     let made = i.site.checked(bb.api.send(request, i.site.who)?, "${i.path()}/attachments")?
     Issue { site: i.site.clone(), data: bb.json.object([("fields", bb.json.object([("attachment", made)]))]) }.attachments()

@@ -19,7 +19,7 @@ A module uses only those below it in this list.
 | `src/commands/<group>/` | One folder per command group, split into files by command |
 | `src/custom/` | Aliases and extensions, the commands a person adds |
 | `src/output/` | Tables, Markdown, `--json`, `--jq` |
-| `src/jira/` | Jira sites, projects and issues, in gh's words |
+| `src/jira/` | Jira sites, projects, issues, fields, sprints, links and attachments, in gh's words |
 | `src/pipelines/` | Runs, jobs, definitions and variables of Bitbucket Pipelines, in gh's words |
 | `src/pulls/` | Pull requests: reading, finding, searching across repositories, and gh's names for their fields |
 | `src/repo/` | Which repository a command works on |

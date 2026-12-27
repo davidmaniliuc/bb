@@ -1,0 +1,96 @@
+/// `bb project`: the boards of a Jira project, which `--owner` names by its key.
+namespace bb.commands.project
+
+priv fn jira_project(call: bb.cli.Call) -> bb.jira.Project needs { bb.System } fails { bb.Stop } {
+    let asked = call.clone()
+    if call.text("owner") is .Some(key) { asked.flags.push(bb.cli.Given { name: "repo", value: key }) }
+    bb.jira.project(asked)?
+}
+
+/// Whether `--format json` was given; no other format exists.
+priv fn as_json(call: bb.cli.Call) -> bool fails { bb.Stop } {
+    let format = call.text("format") ?? ""
+    if !(format is "" | "json") { fail bb.misuse("invalid argument ${bb.text.quoted(format)} for \"--format\" flag: valid values are {json}") }
+    if format.is_empty() && call.given("jq") { fail bb.stop("cannot use `--jq` without specifying `--format json`") }
+    format == "json"
+}
+
+priv fn read_limit(call: bb.cli.Call) -> u64 fails { bb.Stop } {
+    let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
+    if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    limit
+}
+
+priv fn url_of(site: bb.jira.Site, board: std.json.Value) -> str { "https://${site.host}/secure/RapidBoard.jspa?rapidView=${bb.json.text_at(board, "id")}" }
+
+priv fn export(site: bb.jira.Site, board: std.json.Value) -> std.json.Value {
+    bb.json.object([("number", bb.json.value_at(board, "id")), ("title", bb.json.string(bb.json.text_at(board, "name"))), ("type", bb.json.string(bb.json.text_at(board, "type"))), ("url", bb.json.string(url_of(site, board)))])
+}
+
+pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_json = as_json(call)?
+    let limit = read_limit(call)?
+    let project = jira_project(call)?
+    if call.on("web") { return bb.platform.open_browser("https://${project.site.host}/jira/boards?contains=&projectKey=${bb.api.escaped(project.key)}")? }
+    let all = project.boards()?
+    let shown = all.slice(0, std.num.min(limit, all.len()))
+    if is_json {
+        return bb.output.print_json(bb.json.object([("projects", bb.json.array([export(project.site, b) for b in shown])), ("totalCount", bb.json.number(all.len()))]), call)?
+    }
+    if shown.is_empty() { return bb.platform.nothing("No boards found for ${project.key}") }
+    let table = bb.output.Table { headers: ["number", "title", "type"] }
+    for board in shown { table.rows.push([bb.output.plain(bb.json.text_at(board, "id")), bb.output.plain(bb.json.text_at(board, "name")), bb.output.plain(bb.json.text_at(board, "type"))]) }
+    bb.output.print_table(table)?
+}
+
+/// The board of the first argument, or the only one of the project.
+priv fn chosen(call: bb.cli.Call) -> (bb.jira.Site, std.json.Value) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    if !call.args.is_empty() {
+        let _ = std.num.parse_u64(call.args[0]) catch { _ => fail bb.stop("invalid number: ${call.args[0]}") }
+        let site = bb.jira.site()?
+        return (site.clone(), site.call("GET", "rest/agile/1.0/board/${call.args[0]}", .None)?)
+    }
+    let project = jira_project(call)?
+    let all = project.boards()?
+    if all.is_empty() { fail bb.stop("${project.key} has no board") }
+    if all.len() == 1 { return (project.site.clone(), all[0].clone()) }
+    if !bb.platform.can_prompt() { fail bb.stop("${project.key} has several boards; name one by its number: ${std.text.join(["${bb.json.text_at(b, "id")} (${bb.json.text_at(b, "name")})" for b in all], ", ")}") }
+    (project.site.clone(), all[bb.platform.choose("Which board?", [bb.json.text_at(b, "name") for b in all])?].clone())
+}
+
+pub fn view(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_json = as_json(call)?
+    let (site, board) = chosen(call)?
+    if call.on("web") { return bb.platform.open_browser(url_of(site, board))? }
+    if is_json { return bb.output.print_json(export(site, board), call)? }
+    let id = bb.json.text_at(board, "id")
+    let out = "${bb.platform.styled(bb.json.text_at(board, "name"), "1", 1)}\n${bb.json.text_at(board, "type")} board · number $id\n"
+    if bb.json.text_at(board, "type") == "scrum" {
+        for sprint in site.board_pages("board/$id/sprint?state=active", "values", 100)? {
+            out.push("Active sprint: ${bb.json.text_at(sprint, "name")}, until ${bb.text.cut(bb.json.text_at(sprint, "endDate"), "T").0}\n")
+        }
+    }
+    bb.platform.print("$out${bb.platform.styled(url_of(site, board), "90", 1)}\n")?
+}
+
+pub fn item_list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let is_json = as_json(call)?
+    let limit = read_limit(call)?
+    let (site, board) = chosen(call)?
+    let query = call.text("query") ?? ""
+    let path = "board/${bb.json.text_at(board, "id")}/issue?fields=${bb.api.escaped(bb.jira.FIELDS)}${if query.is_empty() { "" } else { "&jql=${bb.api.escaped(query)}" }}"
+    let found = [bb.jira.Issue { site: site.clone(), data: data.clone() } for data in site.board_pages(path, "issues", limit)?]
+    if is_json {
+        return bb.output.print_json(bb.json.object([("items", bb.json.array([bb.json.object([
+            ("id", bb.json.string(i.key())), ("title", bb.json.string(i.title())), ("status", bb.json.string(i.status())), ("assignee", bb.json.string(i.assignee())),
+            ("content", bb.json.object([("type", bb.json.string(i.kind())), ("number", bb.json.string(i.key())), ("title", bb.json.string(i.title())), ("url", bb.json.string(i.web_url()))])),
+        ]) for i in found])), ("totalCount", bb.json.number(found.len()))]), call)?
+    }
+    if found.is_empty() { return bb.platform.nothing("the board has no items") }
+    let table = bb.output.Table { headers: ["type", "title", "number", "status", "assignee"] }
+    for i in found {
+        table.rows.push([bb.output.plain(i.kind()), bb.output.plain(bb.text.one_line(i.title())), bb.output.plain(i.key()), bb.output.Cell { text: i.status(), style: i.status_style() }, bb.output.plain(i.assignee())])
+    }
+    bb.output.print_table(table)?
+}

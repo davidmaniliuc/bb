@@ -101,7 +101,7 @@ While a request runs, gh's spinner turns on stderr if both stdout and stderr are
 | `cache`, `secret`, `variable` | Pipelines caches, secured variables, plain variables |
 | `gist` | Snippets |
 | `ruleset` | Branch restrictions |
-| `release` | Tags plus Downloads, or unsupported. Not decided |
+| `release` | A tag whose message has the title and the notes. Its files are Downloads named `TAG__NAME`, because Downloads belong to the repository and not to a tag |
 | `org` | Workspaces |
 | `search` | Code, pull requests and repositories of the user's workspaces; issues in Jira. Commits can't be searched |
 | `status` | Jira issues assigned to the user, their open pull requests, and those they are asked to review. No mentions or activity feed |
@@ -117,7 +117,7 @@ While a request runs, gh's spinner turns on stderr if both stdout and stderr are
 2. **Core (done):** `pr` and `repo`. The tool is usable from here.
 3. **Pipelines (done):** `run`, `workflow`, `cache`, `secret`, `variable`.
 4. **Jira (done):** `issue`, and `label list`.
-5. **The rest:** `browse`, `org`, `alias`, `extension`, `config`, `completion`, `search` and `status` are done. `gist`, `ruleset` and the keys are left.
+5. **The rest:** `browse`, `org`, `alias`, `extension`, `config`, `completion`, `search`, `status`, `gist`, `ruleset`, `release`, the keys and `project` (Jira's boards, to read) are done. Go templates (`--template`) are left.
 6. **`--template`:** a subset of Go's template language. This is the hardest part left.
 
 Testing for real needs an API token and a throwaway Bitbucket repository. Until then, `tests/e2e.py` stands in for Bitbucket.
