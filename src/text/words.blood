@@ -38,3 +38,21 @@ pub fn shell_words(text: str) -> Vec<str> fails { std.Malformed } {
     if has_word { out.push(word.to_str()?) }
     out
 }
+
+/// `text` as words, keeping what is between double quotes together.
+pub fn search_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let is_quoted = false
+    for c in text.chars() {
+        if c == '"' {
+            is_quoted = !is_quoted
+        } else if c == ' ' && !is_quoted {
+            if !word.is_empty() { out.push(std.mem.take(mut word)) }
+        } else {
+            std.text.push_char(mut word, c)
+        }
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}

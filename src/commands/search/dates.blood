@@ -1,0 +1,52 @@
+namespace bb.commands.search
+
+/// One end of a range of dates. `op` is `>=`, `>`, `<=` or `<`.
+@derive(std.Eq, std.Show)
+priv struct Bound {
+    op: str
+    date: str
+}
+
+/// Reads gh's dates: `2026-01-31`, `>=2026-01-31`, `2026-01-01..2026-01-31`, with `*` for an open
+/// end. A time may follow the day, as in RFC 3339.
+priv fn read_dates(text: str) -> Vec<Bound> fails { bb.Stop } {
+    let out: Vec<Bound> = []
+    let (from, to) = bb.text.cut(text, "..")
+    if to is .Some(end) {
+        if from != "*" { out.push(Bound { op: ">=", date: from }) }
+        if end != "*" { out.push(Bound { op: "<=", date: end }) }
+    } else {
+        for op in [">=", "<=", ">", "<"] {
+            if out.is_empty() && text.starts_with(op) { out.push(Bound { op: op.clone(), date: text[op.len()..].clone() }) }
+        }
+        if out.is_empty() { out = [Bound { op: ">=", date: text.clone() }, Bound { op: "<=", date: text.clone() }] }
+    }
+    for bound in out {
+        let whole = if bound.date.len() == 10 { "${bound.date}T00:00:00Z" } else { bound.date.clone() }
+        let _ = std.time.parse_rfc3339(whole) catch { _ => fail bb.misuse("invalid date ${bb.text.quoted(text)}; write 2026-01-31, \">=2026-01-31\" or 2026-01-01..2026-01-31") }
+    }
+    out
+}
+
+/// Whether a bound on a whole day means its last moment: after the 31st starts when it ends.
+priv fn Bound.is_at_end(b: Bound) -> bool { b.op is ">" | "<=" }
+
+/// As conditions of Bitbucket's filter language.
+priv fn bitbucket_dates(field: str, text: str) -> Vec<str> fails { bb.Stop } {
+    let out: Vec<str> = []
+    for bound in read_dates(text)? {
+        let time = if bound.date.len() > 10 { "" } else if bound.is_at_end() { "T23:59:59.999999+00:00" } else { "T00:00:00+00:00" }
+        out.push("$field ${bound.op} ${bound.date.replace("Z", "+00:00")}$time")
+    }
+    out
+}
+
+/// As conditions of Jira's query language, which reads days in the user's own time zone.
+priv fn jira_dates(field: str, text: str) -> Vec<str> fails { bb.Stop } {
+    let out: Vec<str> = []
+    for bound in read_dates(text)? {
+        if bound.date.len() > 10 { fail bb.misuse("Jira searches by day, so leave out the time in ${bb.text.quoted(text)}") }
+        out.push("$field ${bound.op} \"${bound.date}${if bound.is_at_end() { " 23:59" } else { "" }}\"")
+    }
+    out
+}

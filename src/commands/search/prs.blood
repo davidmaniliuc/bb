@@ -1,0 +1,91 @@
+namespace bb.commands.search
+
+pub fn prs(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = read_limit(call)?
+    let wanted = bb.output.json_wanted(command, call)?
+    let filter = read_pull_filter(call)?
+    let sort = if one_of(call, "sort", ["created", "updated"])? is .Some(name) { "${name}_on" } else { "created_on" }
+    let order = one_of(call, "order", ["asc", "desc"])? ?? "desc"
+    let is_oldest_first = call.given("sort") && order == "asc"
+    let found = bb.pulls.search(read_scope(call)?, filter, if is_oldest_first { sort } else { "-$sort" }, limit)?
+    if wanted is .Some(fields) {
+        return bb.output.print_json(bb.json.array([
+            bb.json.object([(name.clone(), pull_field(pull, name)) for name in fields]) for pull in found.pulls
+        ]), call)?
+    }
+    if found.pulls.is_empty() { return no_results("no pull requests matched your search") }
+    let tty = std.sys.Stdio.is_tty(1)
+    if tty { bb.platform.print("\nShowing ${found.pulls.len()} of ${found.total} pull requests\n\n")? }
+    let table = bb.output.Table { headers: ["repo", "id", "title", "labels", "updated"] }
+    for pull in found.pulls {
+        let row: Vec<bb.output.Cell> = [bb.output.plain(pull.repo.full_name()), bb.output.Cell { text: if tty { "#${pull.id()}" } else { pull.id() }, style: pull.state_style() }]
+        if !tty { row.push(bb.output.plain(pull.state().lower())) }
+        row.push(bb.output.plain(bb.text.one_line(pull.title())))
+        row.push(bb.output.plain(""))
+        row.push(bb.output.time_cell(bb.json.text_at(pull.data, "updated_on")))
+        table.rows.push(row)
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn read_pull_filter(call: bb.cli.Call) -> bb.pulls.Filter needs { bb.System } fails { bb.Stop } {
+    let filter = bb.pulls.Filter { states: bb.pulls.states_named(EVERY_STATE) ?? [] }
+    let fields: Vec<str> = []
+    for name in call.list("match") {
+        match name {
+            "title" => fields.push("title"),
+            "body" => fields.push("description"),
+            "comments" => fail bb.stop("Bitbucket can't search the comments of pull requests; use `--match title` or `--match body`"),
+            _ => fail bb.misuse("invalid argument ${bb.text.quoted(name)} for \"--match\" flag: valid values are {title|body|comments}"),
+        }
+    }
+    if fields.is_empty() { fields = ["title", "description"] }
+    for word in query_words(call) { filter.read_word(word, fields)? }
+    if one_of(call, "state", ["open", "closed"])? is .Some(state) { filter.states = bb.pulls.states_named(state) ?? [] }
+    if call.given("merged") {
+        let is_merged = call.on("merged")
+        filter.states.retain({ state => (state == "MERGED") == is_merged })
+        if filter.states.is_empty() { fail bb.stop("an open pull request can't be merged; leave out `--state open` or `--merged`") }
+    }
+    if call.given("draft") { filter.conditions.push("draft = ${call.on("draft")}") }
+    if call.text("author") is .Some(who) { filter.author = who }
+    if call.text("review-requested") is .Some(who) { filter.conditions.push(bb.pulls.person_filter("reviewers", who)?) }
+    if call.text("involves") is .Some(who) {
+        filter.conditions.push("(${bb.pulls.person_filter("author", who)?} OR ${bb.pulls.person_filter("reviewers", who)?})")
+    }
+    if call.text("base") is .Some(branch) { filter.conditions.push("destination.branch.name = ${bb.api.filter_word(branch)}") }
+    if call.text("head") is .Some(branch) { filter.conditions.push("source.branch.name = ${bb.api.filter_word(branch)}") }
+    for (flag, field) in [("created", "created_on"), ("updated", "updated_on")] {
+        if call.text(flag) is .Some(text) {
+            for condition in bitbucket_dates(field, text)? { filter.conditions.push(condition.clone()) }
+        }
+    }
+    filter
+}
+
+/// One field under its gh name. Bitbucket has no labels or assignees, so those are empty.
+priv fn pull_field(pull: bb.pulls.PullRequest, name: str) -> std.json.Value {
+    match name {
+        "number" => bb.json.value_at(pull.data, "id"),
+        "id" => bb.json.string(pull.id()),
+        "title" => bb.json.string(pull.title()),
+        "body" => bb.json.string(pull.body()),
+        "state" => bb.json.string(pull.state().lower()),
+        "url" => bb.json.string(pull.web_url()),
+        "isDraft" => bb.json.boolean(pull.is_draft()),
+        "isPullRequest" => bb.json.boolean(true),
+        "isLocked" => bb.json.boolean(false),
+        "authorAssociation" => bb.json.string("NONE"),
+        "commentsCount" => bb.json.number(std.num.parse_u64(bb.json.text_at(pull.data, "comment_count")) ?? 0),
+        "createdAt" => time_or_null(bb.json.text_at(pull.data, "created_on")),
+        "updatedAt" => time_or_null(bb.json.text_at(pull.data, "updated_on")),
+        "closedAt" => time_or_null(bb.json.text_at(pull.data, "closed_on")),
+        "author" => {
+            let person = bb.json.value_at(pull.data, "author")
+            let is_bot = bb.json.text_at(person, "type") is "app_user" | "team"
+            user(bb.json.text_at(person, "uuid"), bb.pulls.login_of(person), is_bot, bb.json.text_at(person, "links.html.href"))
+        },
+        "repository" => bb.json.object([("name", bb.json.string(pull.repo.slug)), ("nameWithOwner", bb.json.string(pull.repo.full_name()))]),
+        _ => bb.json.array([]),
+    }
+}

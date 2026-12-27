@@ -1,0 +1,89 @@
+namespace bb.pulls
+
+/// How many repositories one search asks. Bitbucket allows about 1000 requests an hour, and it
+/// can only list pull requests across repositories by their author.
+const MOST_REPOS: u64 = 100
+
+/// Where to look: every repository of `workspaces`, or only `repos` when there are any.
+pub struct Scope {
+    workspaces: Vec<str> = []
+    repos: Vec<bb.repo.Repo> = []
+}
+
+/// Pull requests found in several places. `total` counts those that were left out too.
+pub struct Found {
+    pulls: Vec<PullRequest> = []
+    total: u64 = 0
+}
+
+/// The first `limit` pull requests that match, ordered by `sort`: `created_on` or `updated_on`,
+/// with a `-` in front for the newest first.
+pub fn search(scope: Scope, filter: Filter, sort: str, limit: u64) -> Found needs { bb.System } fails { bb.Stop } {
+    let params: Vec<(str, str)> = [("state", state.clone()) for state in filter.states]
+    params.push(("pagelen", "${std.num.min(limit, 50)}"))
+    params.push(("sort", sort.clone()))
+    let conditions = filter.conditions.clone()
+    let places: Vec<str> = []
+    if scope.repos.is_empty() && !filter.author.is_empty() {
+        for workspace in scope.workspaces {
+            for uuid in people_called(workspace, filter.author)? {
+                places.push("workspaces/${bb.api.escaped(workspace)}/pullrequests/${bb.api.escaped(uuid)}")
+            }
+        }
+        if places.is_empty() { fail bb.stop("${bb.text.quoted(filter.author)} isn't a member of ${std.text.join(scope.workspaces, " or ")}") }
+    } else {
+        if !filter.author.is_empty() { conditions.push(person_filter("author", filter.author)?) }
+        let repos = if scope.repos.is_empty() { newest_repos(scope.workspaces)? } else { scope.repos.clone() }
+        places = ["${repo.api_path()}/pullrequests" for repo in repos]
+    }
+    if !conditions.is_empty() { params.push(("q", std.text.join(conditions, " AND "))) }
+    let found = Found {}
+    for page in read_each([bb.api.with_query(place, params) for place in places], limit)? {
+        found.total += page.total
+        for data in page.items {
+            let repo = bb.repo.repo_in(bb.json.value_at(data, "destination.repository")) ?? continue
+            found.pulls.push(PullRequest { repo, data: data.clone() })
+        }
+    }
+    let is_newest_first = sort.starts_with("-")
+    let key = sort.replace("-", "")
+    found.pulls.sort_by({ a, b =>
+        let (x, y) = (bb.text.utc(bb.json.text_at(a.data, key)), bb.text.utc(bb.json.text_at(b.data, key)))
+        if is_newest_first { std.text.cmp(y, x) } else { std.text.cmp(x, y) }
+    })
+    found.pulls.truncate(limit)
+    found
+}
+
+/// The repositories of `workspaces` that changed last, as many as a search may ask.
+priv fn newest_repos(workspaces: Vec<str>) -> Vec<bb.repo.Repo> needs { bb.System } fails { bb.Stop } {
+    let all: Vec<std.json.Value> = []
+    let total: u64 = 0
+    for page in read_each(["repositories/${bb.api.escaped(w)}?pagelen=100&sort=-updated_on" for w in workspaces], MOST_REPOS)? {
+        total += page.total
+        for data in page.items { all.push(data.clone()) }
+    }
+    all.sort_by({ a, b => std.text.cmp(bb.text.utc(bb.json.text_at(b, "updated_on")), bb.text.utc(bb.json.text_at(a, "updated_on"))) })
+    all.truncate(MOST_REPOS)
+    if total > all.len() { bb.platform.warn("looked only in the ${all.len()} repositories that changed last, of $total") }
+    let out: Vec<bb.repo.Repo> = []
+    for data in all {
+        if bb.repo.repo_in(data) is .Some(repo) { out.push(repo) }
+    }
+    out
+}
+
+/// Reads all of `paths`. One that fails is left out with a warning, unless every one does.
+pub fn read_each(paths: Vec<str>, limit: u64) -> Vec<bb.api.Page> needs { bb.System } fails { bb.Stop } {
+    let pages: Vec<bb.api.Page> = []
+    let failures: Vec<bb.Stop> = []
+    for answer in bb.api.pages_of_each(paths, limit)? {
+        match answer {
+            .Ok(page) => pages.push(page.clone()),
+            .Err(stop) => failures.push(stop.clone()),
+        }
+    }
+    if pages.is_empty() && !failures.is_empty() { fail failures[0].clone() }
+    for failure in failures { bb.platform.warn("left out: ${failure.message.replace("\n", " ")}") }
+    pages
+}

@@ -1,0 +1,82 @@
+/// `bb status`: what is waiting for you, across repositories.
+namespace bb.commands.status
+
+const PER_SECTION: u64 = 5
+
+pub fn show(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if !call.args.is_empty() { fail bb.misuse("unknown command ${bb.text.quoted(call.args[0])} for \"bb status\"") }
+    let excluded = [name.lower() for name in call.list("exclude")]
+    let workspaces = if call.text("org") is .Some(name) { bb.text.comma_list(name) } else { bb.repo.own_workspaces()? }
+    let scope = bb.pulls.Scope { workspaces }
+    let mine = bb.pulls.search(scope, bb.pulls.Filter { states: ["OPEN"], author: "@me" }, "-updated_on", 50)?.pulls
+    let to_review = bb.pulls.search(scope, bb.pulls.Filter { states: ["OPEN"], conditions: [bb.pulls.person_filter("reviewers", "@me")?] }, "-updated_on", 50)?.pulls
+    let issues = section("Assigned Issues", assigned_issues(excluded)?)
+    let pulls = section("Your Pull Requests", pull_rows(mine, excluded))
+    let reviews = section("Review Requests", pull_rows(to_review, excluded))
+    let mentions = section("Mentions", .Err("Bitbucket can't search for mentions"))
+    if !std.sys.Stdio.is_tty(1) { return bb.platform.print(std.text.join([part.render(.None, bb.platform.color_on(1)) for part in [issues, pulls, reviews, mentions]], "\n"))? }
+    let half = bb.platform.terminal_width() / 2 - 2
+    bb.platform.print("${side_by_side(issues, pulls, half)}\n${side_by_side(reviews, mentions, half)}\n")?
+}
+
+/// A heading with rows of an identifier and a title under it, or a note when there are none.
+priv struct Section {
+    heading: str
+    rows: Vec<(str, str)> = []
+    note: str = ""
+}
+
+priv fn section(heading: str, found: Result<Vec<(str, str)>, str>) -> Section {
+    match found {
+        .Ok(rows) => Section { heading: heading.clone(), rows: rows.slice(0, std.num.min(rows.len(), PER_SECTION)), note: "Nothing here ^_^" },
+        .Err(note) => Section { heading: heading.clone(), note: note.clone() },
+    }
+}
+
+/// Bitbucket has no assignees, so the pull requests are those the user opened or was asked to review.
+priv fn pull_rows(pulls: Vec<bb.pulls.PullRequest>, excluded: Vec<str>) -> Result<Vec<(str, str)>, str> {
+    .Ok([(pull.label(), bb.text.one_line(pull.title())) for pull in pulls if !excluded.contains(pull.repo.full_name().lower())])
+}
+
+/// The open Jira issues of the user, or what to do to see them.
+priv fn assigned_issues(excluded: Vec<str>) -> Result<Vec<(str, str)>, str> needs { bb.System } fails { bb.Stop } {
+    let site = bb.jira.site() catch {
+        bb.Stop { code, message, usage } => {
+            if code == bb.EXIT_AUTH { return .Err("Log in to Jira to see them: bb auth login --hostname NAME.atlassian.net") }
+            fail bb.Stop { code, message, usage }
+        },
+    }
+    let jql = "assignee = currentUser() AND statusCategory != Done"
+    let projects = [bb.api.filter_word(name.upper()) for name in excluded if !name.contains("/")]
+    if !projects.is_empty() { jql.push(" AND project NOT IN (${std.text.join(projects, ", ")})") }
+    .Ok([(issue.key(), bb.text.one_line(issue.title())) for issue in site.search("$jql ORDER BY updated DESC", PER_SECTION)?])
+}
+
+/// The section as text, its rows cut to `width` when there is one.
+priv fn Section.render(s: Section, width: Option<u64>, colored: bool) -> str {
+    let out = if colored { "\u{1b}[1m${s.heading}\u{1b}[0m\n" } else { "${s.heading}\n" }
+    if s.rows.is_empty() {
+        out.push("${if width is .Some(w) { bb.text.shorten(s.note, w) } else { s.note }}\n")
+        return out
+    }
+    let table = bb.output.Table { headers: ["", ""], rows: [[bb.output.Cell { text: row.0.clone(), style: "36" }, bb.output.plain(row.1)] for row in s.rows] }
+    let shown = table.render(width, colored)
+    // The first line of a table for people is its headers.
+    out.push(if width.is_some() { bb.text.cut(shown, "\n").1 ?? "" } else { shown })
+    out
+}
+
+/// Two sections as columns of `width`, with a line between them.
+priv fn side_by_side(left: Section, right: Section, width: u64) -> str needs { bb.System } {
+    let colored = bb.platform.color_on(1)
+    let (a, b) = (left.render(.Some(width), colored).lines(), right.render(.Some(width), colored).lines())
+    let bare = left.render(.Some(width), false).lines()
+    let out = ""
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let gap = width - std.num.min((bare.get_cloned(i) ?? "").str_width(), width)
+        out.push(a.get_cloned(i) ?? "")
+        for _ in 0..gap { out.push(" ") }
+        out.push("│ ${b.get_cloned(i) ?? ""}\n")
+    }
+    out
+}

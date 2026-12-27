@@ -12,7 +12,10 @@ pub fn base() -> str needs { std.sys.Env } fails { bb.Stop } {
 /// The full address of `path`, which may already be one. Anything outside the API is refused,
 /// because every request carries the user's token.
 pub fn url(path: str) -> str needs { std.sys.Env } fails { bb.Stop } {
-    let base = base()?
+    url_under(base()?, path)?
+}
+
+priv fn url_under(base: str, path: str) -> str fails { bb.Stop } {
     if path.contains("://") {
         if path.starts_with("$base/") { return path.clone() }
         fail bb.stop("bb only sends requests to $base, not ${bb.text.quoted(path)}")
@@ -73,11 +76,25 @@ pub struct Page {
 
 /// Up to `limit` items of the paged collection at `path`.
 pub fn pages(path: str, limit: u64) -> Page needs { bb.System } fails { bb.Stop } {
+    read_pages(base()?, path, limit, credential()?)?
+}
+
+/// `pages` for each of `paths`, several at a time. One that fails doesn't stop the others.
+pub fn pages_of_each(paths: Vec<str>, limit: u64) -> Vec<Result<Page, bb.Stop>> needs { bb.System } fails { bb.Stop } {
+    let base = base()?
+    let who = credential()?
+    std.tasks.for_n_bounded(paths.len(), 8, { i => try read_pages(base, paths[i], limit, who) })
+}
+
+priv fn read_pages(base: str, path: str, limit: u64, who: bb.account.Credential) -> Page needs { std.sys.Process } fails { bb.Stop } {
     let out = Page {}
     let next = path.clone()
     let size = ""
     while !next.is_empty() && out.items.len() < limit {
-        let page = call("GET", next, .None)?
+        let address = url_under(base, next)?
+        let response = send(json_request("GET", address, .None), who)?
+        check_status(response, address)?
+        let page = response.json()
         for item in bb.json.list_at(page, "values") {
             if out.items.len() < limit { out.items.push(item.clone()) }
         }

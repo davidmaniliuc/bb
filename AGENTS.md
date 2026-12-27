@@ -21,7 +21,7 @@ A module uses only those below it in this list.
 | `src/output/` | Tables, `--json`, `--jq` |
 | `src/jira/` | Jira sites, projects and issues, in gh's words |
 | `src/pipelines/` | Runs, jobs, definitions and variables of Bitbucket Pipelines, in gh's words |
-| `src/pulls/` | Pull requests: reading, finding, and gh's names for their fields |
+| `src/pulls/` | Pull requests: reading, finding, searching across repositories, and gh's names for their fields |
 | `src/repo/` | Which repository a command works on |
 | `src/api/` | HTTP through `curl`, and calls to Bitbucket |
 | `src/account/`, `src/secrets/` | Accounts file and credentials; the system's own store for tokens |

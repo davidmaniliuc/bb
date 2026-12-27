@@ -1,12 +1,6 @@
 /// `bb pr`: gh's pull request commands, over Bitbucket's.
 namespace bb.commands.pr
 
-/// What `bb pr list` filters by: the query's repeated `state` and its filter conditions.
-priv struct Filter {
-    states: Vec<str> = []
-    conditions: Vec<str> = []
-}
-
 pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
     if limit == 0 { fail bb.misuse("invalid value for --limit: ${call.text("limit") ?? ""}") }
@@ -56,63 +50,14 @@ pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     bb.output.print_table(table)?
 }
 
-priv fn read_filter(call: bb.cli.Call) -> Filter needs { bb.System } fails { bb.Stop } {
-    let filter = Filter {}
-    filter.states = states_named(call.text("state") ?? "open") ?? fail bb.misuse("invalid argument ${bb.text.quoted(call.text("state") ?? "")} for \"-s, --state\" flag: valid values are {open|closed|merged|all}")
+priv fn read_filter(call: bb.cli.Call) -> bb.pulls.Filter needs { bb.System } fails { bb.Stop } {
+    let filter = bb.pulls.Filter {}
+    filter.states = bb.pulls.states_named(call.text("state") ?? "open") ?? fail bb.misuse("invalid argument ${bb.text.quoted(call.text("state") ?? "")} for \"-s, --state\" flag: valid values are {open|closed|merged|all}")
     if call.text("author") is .Some(who) { filter.conditions.push(bb.pulls.person_filter("author", who)?) }
     if call.text("base") is .Some(branch) { filter.conditions.push("destination.branch.name = ${bb.api.filter_word(branch)}") }
     if call.text("head") is .Some(branch) { filter.conditions.push("source.branch.name = ${bb.api.filter_word(branch)}") }
     if call.given("draft") { filter.conditions.push("draft = ${call.on("draft")}") }
-    for word in search_words(call.text("search") ?? "") { read_search_word(mut filter, word)? }
+    for word in bb.text.search_words(call.text("search") ?? "") { filter.read_word(word, ["title", "description"])? }
+    if !filter.author.is_empty() { filter.conditions.push(bb.pulls.person_filter("author", filter.author)?) }
     filter
-}
-
-/// gh's `closed` leaves merged ones in, because GitHub counts them as closed.
-priv fn states_named(name: str) -> Option<Vec<str>> {
-    match name {
-        "open" => .Some(["OPEN"]),
-        "merged" => .Some(["MERGED"]),
-        "closed" => .Some(["MERGED", "DECLINED", "SUPERSEDED"]),
-        "all" => .Some(["OPEN", "MERGED", "DECLINED", "SUPERSEDED"]),
-        _ => .None,
-    }
-}
-
-/// Adds one word of `--search`: plain text to look for, or a qualifier such as `author:ana`.
-priv fn read_search_word(mut filter: Filter, word: str) needs { bb.System } fails { bb.Stop } {
-    let (key, value) = bb.text.cut(word, ":")
-    let .Some(value) = value else {
-        let text = bb.api.filter_word(word)
-        filter.conditions.push("(title ~ $text OR description ~ $text)")
-        return
-    }
-    match key {
-        "author" => filter.conditions.push(bb.pulls.person_filter("author", value)?),
-        "reviewer" | "review-requested" => filter.conditions.push(bb.pulls.person_filter("reviewers", value)?),
-        "base" => filter.conditions.push("destination.branch.name = ${bb.api.filter_word(value)}"),
-        "head" => filter.conditions.push("source.branch.name = ${bb.api.filter_word(value)}"),
-        "draft" if value is "true" | "false" => filter.conditions.push("draft = $value"),
-        "is" | "state" if value == "draft" => filter.conditions.push("draft = true"),
-        "is" | "type" if value == "pr" => {},
-        "is" | "state" if states_named(value).is_some() => filter.states = states_named(value) ?? [],
-        _ => fail bb.stop("Bitbucket can't search pull requests by ${bb.text.quoted(word)}; use words, author:, reviewer:, base:, head:, draft: or state:"),
-    }
-}
-
-/// `text` as words, keeping what is between double quotes together.
-pub fn search_words(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let word = ""
-    let is_quoted = false
-    for c in text.chars() {
-        if c == '"' {
-            is_quoted = !is_quoted
-        } else if c == ' ' && !is_quoted {
-            if !word.is_empty() { out.push(std.mem.take(mut word)) }
-        } else {
-            std.text.push_char(mut word, c)
-        }
-    }
-    if !word.is_empty() { out.push(word) }
-    out
 }

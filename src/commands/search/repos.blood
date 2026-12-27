@@ -1,0 +1,113 @@
+namespace bb.commands.search
+
+pub fn repos(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = read_limit(call)?
+    let wanted = bb.output.json_wanted(command, call)?
+    let conditions = read_repo_conditions(call)?
+    let _ = one_of(call, "sort", ["updated"])?
+    let order = one_of(call, "order", ["asc", "desc"])? ?? "desc"
+    let is_oldest_first = call.given("sort") && order == "asc"
+    let params: Vec<(str, str)> = [("pagelen", "${std.num.min(limit, 100)}"), ("sort", if is_oldest_first { "updated_on" } else { "-updated_on" })]
+    if !conditions.is_empty() { params.push(("q", std.text.join(conditions, " AND "))) }
+    let found: Vec<std.json.Value> = []
+    let total: u64 = 0
+    for page in bb.pulls.read_each([bb.api.with_query("repositories/${bb.api.escaped(w)}", params) for w in read_scope(call)?.workspaces], limit)? {
+        total += page.total
+        for data in page.items { found.push(data.clone()) }
+    }
+    found.sort_by({ a, b =>
+        let (x, y) = (bb.text.utc(bb.json.text_at(a, "updated_on")), bb.text.utc(bb.json.text_at(b, "updated_on")))
+        if is_oldest_first { std.text.cmp(x, y) } else { std.text.cmp(y, x) }
+    })
+    found.truncate(limit)
+    if wanted is .Some(fields) {
+        let out: Vec<std.json.Value> = []
+        for data in found {
+            let members: Vec<(str, std.json.Value)> = []
+            for name in fields { members.push((name.clone(), repo_field(data, name)?)) }
+            out.push(bb.json.object(members))
+        }
+        return bb.output.print_json(bb.json.array(out), call)?
+    }
+    if found.is_empty() { return no_results("no repositories matched your search") }
+    if std.sys.Stdio.is_tty(1) { bb.platform.print("\nShowing ${found.len()} of $total repositories\n\n")? }
+    let table = bb.output.Table { headers: ["name", "description", "visibility", "updated"] }
+    for data in found {
+        let is_private = bb.repo.is_private(data)
+        let info = if is_private { "private" } else { "public" }
+        table.rows.push([
+            bb.output.Cell { text: bb.json.text_at(data, "full_name"), style: "1" },
+            bb.output.plain(bb.text.one_line(bb.json.text_at(data, "description"))),
+            bb.output.Cell { text: if bb.repo.is_fork(data) { "$info, fork" } else { info }, style: if is_private { "33" } else { "90" } },
+            bb.output.time_cell(bb.json.text_at(data, "updated_on")),
+        ])
+    }
+    bb.output.print_table(table)?
+}
+
+priv fn read_repo_conditions(call: bb.cli.Call) -> Vec<str> fails { bb.Stop } {
+    let fields = call.list("match")
+    for name in fields {
+        if name == "readme" { fail bb.stop("Bitbucket can't search for repositories by their readme; use `bb search code --filename README.md`") }
+        if !(name is "name" | "description") { fail bb.misuse("invalid argument ${bb.text.quoted(name)} for \"--match\" flag: valid values are {name|description|readme}") }
+    }
+    if fields.is_empty() { fields = ["name", "description"] }
+    let language = call.text("language")
+    let visibility = call.list("visibility")
+    // GitHub leaves forks out unless asked.
+    let forks = one_of(call, "include-forks", ["false", "true", "only"])? ?? "false"
+    let out: Vec<str> = []
+    for word in query_words(call) {
+        let (key, value) = bb.text.cut(word, ":")
+        let .Some(value) = value else {
+            let text = bb.api.filter_word(word)
+            out.push("(${std.text.join(["$field ~ $text" for field in fields], " OR ")})")
+            continue
+        }
+        match key {
+            "language" => language = .Some(value),
+            "is" | "visibility" if value is "public" | "private" => visibility = [value],
+            "fork" if value is "true" | "only" | "false" => forks = value,
+            _ => fail bb.stop("Bitbucket can't search for repositories by ${bb.text.quoted(word)}; use words, language:, is:public, is:private or fork:"),
+        }
+    }
+    for name in visibility {
+        if name == "internal" { fail bb.stop("a Bitbucket repository is public or private") }
+        if !(name is "public" | "private") { fail bb.misuse("invalid argument ${bb.text.quoted(name)} for \"--visibility\" flag: valid values are {public|private|internal}") }
+    }
+    if visibility.contains("public") != visibility.contains("private") { out.push("is_private = ${visibility.contains("private")}") }
+    if language is .Some(name) { out.push("language = ${bb.api.filter_word(name.lower())}") }
+    if forks == "false" { out.push("parent = null") }
+    if forks == "only" { out.push("parent != null") }
+    for (flag, field) in [("created", "created_on"), ("updated", "updated_on")] {
+        if call.text(flag) is .Some(text) {
+            for condition in bitbucket_dates(field, text)? { out.push(condition.clone()) }
+        }
+    }
+    out
+}
+
+/// One field under its gh name, which often differs from the one `bb repo view` has for it.
+priv fn repo_field(data: std.json.Value, name: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let same = match name {
+        "forksCount" => "forkCount",
+        "fullName" => "nameWithOwner",
+        "homepage" => "homepageUrl",
+        "hasIssues" => "hasIssuesEnabled",
+        "hasWiki" => "hasWikiEnabled",
+        "size" => "diskUsage",
+        "defaultBranch" => return bb.json.string(bb.json.text_at(data, "mainbranch.name")),
+        "language" => return bb.json.string(bb.json.text_at(data, "language")),
+        "visibility" => return bb.json.string(if bb.repo.is_private(data) { "private" } else { "public" }),
+        "hasDownloads" => return bb.json.boolean(true),
+        "license" => return bb.json.object([("key", bb.json.string("")), ("name", bb.json.string("")), ("url", bb.json.string(""))]),
+        "openIssuesCount" | "stargazersCount" => return bb.json.number(0),
+        "watchersCount" => return bb.json.number(bb.api.pages("repositories/${bb.json.text_at(data, "full_name")}/watchers?pagelen=1", 1)?.total),
+        "owner" => {
+            let workspace = bb.text.cut(bb.json.text_at(data, "full_name"), "/").0
+            return user(bb.json.text_at(data, "owner.uuid"), workspace, false, "https://${bb.HOST}/$workspace")
+        },
+        _ => name.clone(),
+    }
+    bb.json.value_at(bb.repo.export(data, [same.clone()])?, same)
+}

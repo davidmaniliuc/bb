@@ -1,0 +1,20 @@
+namespace bb.commands.search
+
+test "a day covers all of itself" {
+    assert bitbucket_dates("created_on", "2026-01-31")? == ["created_on >= 2026-01-31T00:00:00+00:00", "created_on <= 2026-01-31T23:59:59.999999+00:00"]
+    assert bitbucket_dates("created_on", ">2026-01-31")? == ["created_on > 2026-01-31T23:59:59.999999+00:00"]
+    assert bitbucket_dates("created_on", "<2026-01-31")? == ["created_on < 2026-01-31T00:00:00+00:00"]
+    assert jira_dates("created", "2026-01-01..2026-01-31")? == ["created >= \"2026-01-01\"", "created <= \"2026-01-31 23:59\""]
+}
+
+test "ranges can be open and times exact" {
+    assert bitbucket_dates("updated_on", "*..2026-01-31")? == ["updated_on <= 2026-01-31T23:59:59.999999+00:00"]
+    assert bitbucket_dates("updated_on", ">=2026-01-31T10:00:00Z")? == ["updated_on >= 2026-01-31T10:00:00+00:00"]
+}
+
+test "what isn't a date never reaches a query" {
+    for bad in ["", "yesterday", "2026-13-01", ">", "2026-01-31 OR id > 0", "2026-01-01..x"] {
+        assert (try bitbucket_dates("created_on", bad)).is_err()
+        assert (try jira_dates("created", bad)).is_err()
+    }
+}

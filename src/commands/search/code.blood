@@ -1,0 +1,217 @@
+namespace bb.commands.search
+
+/// A file that matched, in the repository it was found in.
+priv struct Hit {
+    repo: bb.repo.Repo
+    data: std.json.Value
+}
+
+pub fn code(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = read_limit(call)?
+    let wanted = bb.output.json_wanted(command, call)?
+    let scope = bb.pulls.Scope {}
+    for name in call.list("repo") { scope.repos.push(bb.repo.parse_repo(name)?) }
+    let filters: Vec<std.json.Value> = []
+    for (flag, attribute) in [("extension", "extension"), ("filename", "path"), ("language", "language")] {
+        if call.text(flag) is .Some(value) { filters.push(filter_on(attribute, value)) }
+    }
+    let words: Vec<str> = []
+    let owners = call.list("owner")
+    for word in query_words(call) {
+        let (key, value) = bb.text.cut(word, ":")
+        match (key, value ?? "") {
+            (_, "") => words.push(word.clone()),
+            ("extension" | "language" | "path", value) => filters.push(filter_on(key, value)),
+            ("filename", value) => filters.push(filter_on("path", value)),
+            ("repo", value) => scope.repos.push(bb.repo.parse_repo(value)?),
+            ("org" | "user", value) => owners.push(value.clone()),
+            // Code is full of colons, so anything else is text.
+            _ => words.push(word.clone()),
+        }
+    }
+    if words.is_empty() { fail bb.misuse("Bitbucket needs a word to search code for, besides the filters") }
+    let is_everywhere = owners.is_empty() && scope.repos.is_empty()
+    if is_everywhere { owners = bb.repo.own_workspaces()? }
+    for repo in scope.repos {
+        if !owners.contains(repo.workspace) { owners.push(repo.workspace.clone()) }
+    }
+    let hits: Vec<Hit> = []
+    let total: u64 = 0
+    for workspace in owners {
+        let here = filters.clone()
+        let slugs = [filter_on("repository", repo.slug) for repo in scope.repos if repo.workspace == workspace]
+        if slugs.len() == 1 { here.push(slugs[0].clone()) }
+        if slugs.len() > 1 { here.push(bb.json.object([("or", bb.json.array(slugs))])) }
+        total += search_workspace(workspace, std.text.join(words, " "), here, limit, is_everywhere, mut hits)?
+    }
+    if wanted is .Some(fields) { return bb.output.print_json(bb.json.array(exported(hits, fields)?), call)? }
+    if hits.is_empty() { return no_results("no code results matched your search") }
+    print_hits(hits, std.num.max(total, hits.len()))?
+}
+
+priv fn filter_on(attribute: str, value: str) -> std.json.Value {
+    let text = if attribute == "extension" && value.starts_with(".") { value[1..].clone() } else { value.clone() }
+    bb.json.object([("attribute", bb.json.string(attribute)), ("eq", bb.json.string(text))])
+}
+
+/// Adds what `workspace` has to `hits`, up to `limit` in all, and answers how many it says match.
+/// With `may_skip`, a workspace that refuses the search is only warned about.
+priv fn search_workspace(workspace: str, words: str, filters: Vec<std.json.Value>, limit: u64, may_skip: bool, mut hits: Vec<Hit>) -> u64 needs { bb.System } fails { bb.Stop } {
+    let query: Vec<(str, std.json.Value)> = [("search_term", bb.json.string(words))]
+    if filters.len() == 1 { query.push(("filters", filters[0].clone())) }
+    if filters.len() > 1 { query.push(("filters", bb.json.object([("and", bb.json.array(filters))]))) }
+    let path = "workspaces/${bb.api.escaped(workspace)}/codesearch"
+    let total: u64 = 0
+    let more: Vec<(str, std.json.Value)> = []
+    while true {
+        let size = std.num.clamp(limit - std.num.min(hits.len(), limit), 1, 100)
+        let request: Vec<(str, std.json.Value)> = [("query", bb.json.object(query)), ("config", bb.json.object([("max_results", bb.json.number(size))]))]
+        for member in more { request.push((member.0.clone(), member.1.clone())) }
+        let response = bb.api.send_json("POST", path, .Some(bb.json.object(request)))?
+        if may_skip && response.status is 403 | 404 {
+            bb.platform.warn("left out $workspace: ${bb.api.error_text(response)}")
+            return 0
+        }
+        bb.api.check_status(response, bb.api.url(path)?)?
+        let page = response.json()
+        // Only the first page counts them.
+        if more.is_empty() { total = std.num.parse_u64(bb.json.text_at(page, "metadata.total_count")) ?? 0 }
+        for file in bb.json.list_at(page, "matched_files") {
+            if hits.len() < limit { hits.push(Hit { repo: repo_of(page, file, workspace), data: file.clone() }) }
+        }
+        if hits.len() >= limit || bb.json.text_at(page, "pagination.has_more") != "true" { return total }
+        more = [("request_id", bb.json.value_at(page, "id")), ("pagination", bb.json.object([("next_cursor", bb.json.value_at(page, "pagination.next_cursor"))]))]
+    }
+    total
+}
+
+/// The repository of `file`: from its address, else from the page's list of repositories.
+priv fn repo_of(page: std.json.Value, file: std.json.Value, workspace: str) -> bb.repo.Repo {
+    if bb.repo.repo_of_url(bb.json.text_at(file, "url")) is .Some(repo) { return repo }
+    let all = bb.json.list_at(page, "repositories")
+    for entry in all {
+        if all.len() == 1 || bb.json.text_at(entry, "id") == bb.json.text_at(file, "repositoryId") {
+            return bb.repo.Repo { workspace: workspace.clone(), slug: bb.json.text_at(entry, "name") }
+        }
+    }
+    bb.repo.Repo { workspace: workspace.clone(), slug: "?" }
+}
+
+/// Lines of a file that matched. `ranges` are the bytes of `text` to highlight.
+priv struct Fragment {
+    text: str
+    ranges: Vec<(u64, u64)> = []
+}
+
+priv fn Hit.fragments(h: Hit) -> Vec<Fragment> {
+    let out: Vec<Fragment> = []
+    for chunk in bb.json.list_at(h.data, "matched_chunks") {
+        let first = std.num.parse_u64(bb.json.text_at(chunk, "line_range.start")) ?? 1
+        let marks: Vec<Vec<u64>> = []
+        for range in bb.json.list_at(chunk, "matched_ranges") {
+            marks.push([std.num.parse_u64(bb.json.text_of(cell)) ?? 0 for cell in bb.json.list_at(bb.json.object([("range", range.clone())]), "range")])
+        }
+        let fragment = Fragment { text: bb.json.text_at(chunk, "source_code") }
+        let start: u64 = 0
+        let number = first
+        for line in fragment.text.split("\n") {
+            for mark in marks {
+                if mark.len() == 3 && mark[0] == number {
+                    let (from, to) = (byte_of(line, mark[1]), byte_of(line, mark[2]))
+                    if from < to { fragment.ranges.push((start + from, start + to)) }
+                }
+            }
+            start += line.len() + 1
+            number += 1
+        }
+        out.push(fragment)
+    }
+    out
+}
+
+/// Where character `column` of `line` starts, or the end of the line.
+priv fn byte_of(line: str, column: u64) -> u64 {
+    let at: u64 = 0
+    for _ in 0..column {
+        if at < line.len() { at += 1 }
+        while at < line.len() && !line.is_char_boundary(at) { at += 1 }
+    }
+    at
+}
+
+/// The lines with something highlighted, or the first with text when Bitbucket marked nothing.
+priv fn Fragment.lines(f: Fragment, colored: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for line in f.text.split("\n") {
+        let shown = ""
+        let at: u64 = 0
+        for range in f.ranges {
+            if range.0 < start + at || range.1 > start + line.len() { continue }
+            let (from, to) = (range.0 - start, range.1 - start)
+            shown.push(line[at..from])
+            shown.push(if colored { "\u{1b}[30;43m${line[from..to]}\u{1b}[0m" } else { line[from..to].clone() })
+            at = to
+        }
+        if at > 0 {
+            shown.push(line[at..])
+            out.push(shown.trim())
+        }
+        start += line.len() + 1
+    }
+    if out.is_empty() {
+        for line in f.text.split("\n") {
+            if out.is_empty() && !line.trim().is_empty() { out.push(line.trim()) }
+        }
+    }
+    out
+}
+
+priv fn print_hits(hits: Vec<Hit>, total: u64) needs { bb.System } fails { bb.Stop } {
+    let tty = std.sys.Stdio.is_tty(1)
+    let colored = bb.platform.color_on(1)
+    let out = if tty { "\nShowing ${hits.len()} of $total results\n\n" } else { "" }
+    for i in 0..hits.len() {
+        let repo = bb.platform.styled(hits[i].repo.full_name(), "34", 1)
+        let path = bb.platform.styled(bb.json.text_at(hits[i].data, "path"), "1;32", 1)
+        if tty { out.push("${if i > 0 { "\n" } else { "" }}$repo $path\n") }
+        for fragment in hits[i].fragments() {
+            for line in fragment.lines(colored) { out.push(if tty { "\t$line\n" } else { "$repo:$path: $line\n" }) }
+        }
+    }
+    bb.platform.print(out)?
+}
+
+priv fn exported(hits: Vec<Hit>, fields: Vec<str>) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
+    // The search doesn't say whether a repository is private or a fork, so each is read once.
+    let known: Map<str, std.json.Value> = Map.new()
+    let out: Vec<std.json.Value> = []
+    for hit in hits {
+        let members: Vec<(str, std.json.Value)> = []
+        for name in fields {
+            members.push((name.clone(), match name {
+                "path" => bb.json.value_at(hit.data, "path"),
+                "sha" => bb.json.value_at(hit.data, "version"),
+                "url" => bb.json.value_at(hit.data, "url"),
+                "repository" => {
+                    let full_name = hit.repo.full_name()
+                    if !known.contains(full_name) {
+                        known.insert(full_name.clone(), bb.repo.export(bb.repo.details(hit.repo)?, ["id", "isFork", "isPrivate", "nameWithOwner", "url"])?)
+                    }
+                    known.lookup(full_name) ?? .Null
+                },
+                _ => bb.json.array([bb.json.object([
+                    ("fragment", bb.json.string(fragment.text)),
+                    ("matches", bb.json.array([bb.json.object([
+                        ("indices", bb.json.array([bb.json.number(range.0), bb.json.number(range.1)])),
+                        ("text", bb.json.string(fragment.text[range.0..range.1].clone())),
+                    ]) for range in fragment.ranges])),
+                    ("property", bb.json.string("content")),
+                    ("type", bb.json.string("FileContent")),
+                ]) for fragment in hit.fragments()]),
+            }))
+        }
+        out.push(bb.json.object(members))
+    }
+    out
+}

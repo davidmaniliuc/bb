@@ -50,6 +50,13 @@ Still to confirm against a real account:
 - Whether refresh tokens change on use. bb stores whichever one it gets back.
 - Scopes don't imply each other: pull requests need `read:pullrequest:bitbucket` as well as `read:repository:bitbucket`.
 
+### Searching
+
+- `POST /workspaces/{workspace}/codesearch` searches code. Its answer names each file's repository by an ID that the spec doesn't explain,
+  so bb reads the repository from the file's address. To confirm, along with whether columns count characters.
+- Pull requests can be listed across a workspace only by author. Any other search asks each repository, eight at a time,
+  and stops at the 100 that changed last (`src/pulls/search.blood`), because Bitbucket allows about 1000 requests an hour.
+
 ## Jira API
 
 Version 2, because it takes plain text and version 3 only takes Atlassian's document format. The spec is at
@@ -71,7 +78,8 @@ Version 2, because it takes plain text and version 3 only takes Atlassian's docu
 | `ruleset` | Branch restrictions |
 | `release` | Tags plus Downloads, or unsupported. Not decided |
 | `org` | Workspaces |
-| `search` | Code search per workspace. Check the rest |
+| `search` | Code, pull requests and repositories of the user's workspaces; issues in Jira. Commits can't be searched |
+| `status` | Jira issues assigned to the user, their open pull requests, and those they are asked to review. No mentions or activity feed |
 | `ssh-key`, `gpg-key` | User keys |
 | `issue` | Jira. `bb auth login --hostname NAME.atlassian.net` logs in, `--repo` takes a project key, and `git config bb.jira-project KEY` sets one for a repository |
 | `label` | Jira labels, which are plain words. Only `list` has an equivalent |
@@ -84,7 +92,7 @@ Version 2, because it takes plain text and version 3 only takes Atlassian's docu
 2. **Core (done):** `pr` and `repo`. The tool is usable from here.
 3. **Pipelines (done):** `run`, `workflow`, `cache`, `secret`, `variable`.
 4. **Jira (done):** `issue`, and `label list`.
-5. **The rest:** `gist`, `ruleset`, `search`, keys, `browse`, `status`, `alias`, `extension`, `config`, `completion`.
+5. **The rest:** `browse`, `org`, `alias`, `extension`, `config`, `completion`, `search` and `status` are done. `gist`, `ruleset` and the keys are left.
 6. **`--template`:** a subset of Go's template language. This is the hardest part left.
 
 Testing for real needs an API token and a throwaway Bitbucket repository. Until then, `tests/e2e.py` stands in for Bitbucket.

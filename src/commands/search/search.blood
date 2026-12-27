@@ -1,0 +1,61 @@
+/// `bb search`: gh's search commands, over the workspaces the user is in.
+namespace bb.commands.search
+
+priv const EVERY_STATE: str = "all"
+
+/// How many results to show, after the checks every search makes first.
+priv fn read_limit(call: bb.cli.Call) -> u64 fails { bb.Stop } {
+    if call.args.is_empty() && call.flags.is_empty() { fail bb.misuse("specify search keywords or flags") }
+    let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0
+    if limit == 0 || limit > 1000 { fail bb.misuse("`--limit` must be between 1 and 1000") }
+    limit
+}
+
+/// The value of flag `name`, which has to be one of `allowed`.
+priv fn one_of(call: bb.cli.Call, name: str, allowed: Vec<str>) -> Option<str> fails { bb.Stop } {
+    let value = call.text(name) ?? return .None
+    if !allowed.contains(value) { fail bb.misuse("invalid argument ${bb.text.quoted(value)} for \"--$name\" flag: valid values are {${std.text.join(allowed, "|")}}") }
+    .Some(value)
+}
+
+/// The words of the query. An operand with spaces is a phrase, unless it has qualifiers in it.
+priv fn query_words(call: bb.cli.Call) -> Vec<str> {
+    let out: Vec<str> = []
+    for arg in call.args {
+        if arg.contains(" ") && !arg.contains(":") && !arg.contains("\"") {
+            out.push(arg.clone())
+        } else {
+            for word in bb.text.search_words(arg) { out.push(word.clone()) }
+        }
+    }
+    out
+}
+
+/// Where to look: `--repo`, else the workspaces of `--owner`, else all of the user's.
+priv fn read_scope(call: bb.cli.Call) -> bb.pulls.Scope needs { bb.System } fails { bb.Stop } {
+    let scope = bb.pulls.Scope {}
+    for name in call.list("repo") { scope.repos.push(bb.repo.parse_repo(name)?) }
+    scope.workspaces = call.list("owner")
+    if scope.workspaces.is_empty() && scope.repos.is_empty() { scope.workspaces = bb.repo.own_workspaces()? }
+    if scope.workspaces.is_empty() && scope.repos.is_empty() { fail bb.stop("you aren't in any Bitbucket workspace") }
+    scope
+}
+
+priv fn no_results(text: str) needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln(text) }
+}
+
+/// A person as gh's searches show one.
+priv fn user(id: str, login: str, is_bot: bool, url: str) -> std.json.Value {
+    bb.json.object([
+        ("id", bb.json.string(id)),
+        ("is_bot", bb.json.boolean(is_bot)),
+        ("login", bb.json.string(login)),
+        ("type", bb.json.string(if is_bot { "Bot" } else { "User" })),
+        ("url", bb.json.string(url)),
+    ])
+}
+
+priv fn time_or_null(text: str) -> std.json.Value {
+    if text.is_empty() { .Null } else { bb.json.string(bb.text.utc(text)) }
+}

@@ -1114,7 +1114,9 @@ def way(number, name, category, resolutions=()):
     return {"id": str(number), "name": name, "to": {"name": name, "statusCategory": {"key": category}}, "fields": fields}
 
 
-class Issues(Work):
+class Jira(Work):
+    """Signed in to a Jira site too, with one issue in it."""
+
     def setUp(self):
         super().setUp()
         self.env |= {"BB_JIRA_TOKEN": TOKEN, "BB_JIRA_SITE": "acme.atlassian.net"}
@@ -1137,6 +1139,8 @@ class Issues(Work):
     def sent(self, method, path):
         return [json.loads(s["body"]) for s in self.server.seen if (s["method"], s["path"]) == (method, f"{JIRA}/{path}")]
 
+
+class Issues(Jira):
     def test_list(self):
         self.assertEqual(self.bb("issue", "list").stdout, "SHOP-12\tOPEN\tCart: it's broken!\tbug, ui\t2026-03-11T12:00:00Z\n")
         self.assertEqual(self.body()["jql"], 'project = "SHOP" AND statusCategory != Done ORDER BY created DESC')
@@ -1286,6 +1290,164 @@ class Issues(Work):
     def test_missing_commands_say_what_to_do(self):
         for command in ("pin", "lock", "transfer"):
             self.assertIn("Instead, ", self.bb("issue", command, "12", code=1).stderr)
+
+
+class Search(Jira):
+    """Looks in the workspaces acme and bee."""
+
+    def setUp(self):
+        super().setUp()
+        self.answers["GET", "/user/workspaces"] = {"values": [{"workspace": {"slug": "acme"}}, {"workspace": {"slug": "bee"}}]}
+        self.answers["GET", "/repositories/acme"] = {"values": [repository()], "size": 1}
+        self.answers["GET", REPO] = repository()
+        self.answers["GET", "/repositories/bee"] = {"values": [repository("bee/hive", updated_on="2026-04-01T00:00:00+00:00", is_private=False)], "size": 1}
+        there = pull(7, title="Hive", updated_on="2026-04-01T00:00:00+00:00", created_on="2026-04-01T00:00:00+00:00")
+        there["destination"] = {"branch": {"name": "main"}, "repository": {"full_name": "bee/hive"}}
+        self.answers["GET", "/repositories/bee/hive/pullrequests"] = {"values": [there], "size": 1}
+        self.answers["GET", "/workspaces/acme/pullrequests/%7Bana%7D"] = {"values": [pull()], "size": 1}
+        self.answers["GET", "/workspaces/bee/pullrequests/%7Bana%7D"] = {"values": [], "size": 0}
+
+    def asked(self, path):
+        return [s["query"] for s in self.server.seen if s["path"] == path]
+
+    def fields(self, command):
+        table = (ROOT / "src/cli/command_table.blood").read_text(encoding="utf-8")
+        return table.split(f"\nC\t{command}\t")[1].split("\nJ\t")[1].split("\n")[0]
+
+    def test_prs_in_every_repository(self):
+        self.assertEqual(self.bb("search", "prs", "cart", "two words", "--review-requested", "@me", "--state", "open").stdout,
+                         "bee/hive\t7\topen\tHive\t\t2026-04-01T00:00:00Z\nacme/shop\t12\topen\tFix the cart\t\t2026-03-11T14:00:00Z\n")
+        query = self.asked(PULLS)[0]
+        self.assertEqual((query["state"], query["sort"]), (["OPEN"], ["-created_on"]))
+        self.assertEqual(query["q"], ['(title ~ "cart" OR description ~ "cart") AND (title ~ "two words" OR description ~ "two words") AND reviewers.uuid = "{ana}"'])
+        self.assertTrue(self.bb("search", "prs", "x", "-L", "1").stdout.startswith("bee/hive"))
+        self.assertTrue(self.bb("search", "prs", "x", "--sort", "updated", "--order", "asc").stdout.startswith("acme/shop"))
+
+    def test_prs_by_author_and_place(self):
+        self.assertEqual(self.bb("search", "prs", "--author", "@me", "--merged", "--created", ">=2026-01-01").stdout.count("\n"), 1)
+        query = self.asked("/workspaces/acme/pullrequests/%7Bana%7D")[0]
+        self.assertEqual((query["state"], query["q"]), (["MERGED"], ["created_on >= 2026-01-01T00:00:00+00:00"]))
+        self.assertEqual(self.asked("/repositories/acme"), [])
+        self.bb("search", "prs", "author:@me", "--match", "title", "fix", "-R", "acme/shop")
+        self.assertEqual(self.last()["query"]["q"], ['(title ~ "fix") AND author.uuid = "{ana}"'])
+        for workspace, people in {"acme": [], "bee": [{"user": BO}]}.items():
+            self.answers["GET", f"/workspaces/{workspace}/members"] = {"values": people}
+        self.answers["GET", "/workspaces/bee/pullrequests/%7Bbo%7D"] = {"values": [pull()]}
+        self.assertIn("Fix the cart", self.bb("search", "prs", "--author", "Bo Li").stdout)
+        self.assertIn('"zed" isn\'t a member of acme or bee', self.bb("search", "prs", "--author", "zed", code=1).stderr)
+
+    def test_a_repository_that_fails_is_left_out(self):
+        del self.answers["GET", "/repositories/bee/hive/pullrequests"]
+        done = self.bb("search", "prs", "cart")
+        self.assertEqual(done.stdout.count("\n"), 1)
+        self.assertIn("! left out: No /repositories/bee/hive/pullrequests (HTTP 404)", done.stderr)
+        self.answers["GET", PULLS] = (500, None)
+        self.assertIn("(HTTP 404)", self.bb("search", "prs", "cart", code=1).stderr)
+
+    def test_prs_read_many_repositories_but_not_all(self):
+        self.answers["GET", "/repositories/acme"] = {"values": [repository(f"acme/r{n}") for n in range(100)], "size": 340}
+        for n in range(100):
+            self.answers["GET", f"/repositories/acme/r{n}/pullrequests"] = {"values": [], "size": 0}
+        done = self.bb("search", "prs", "cart", "--owner", "acme")
+        self.assertIn("! looked only in the 100 repositories that changed last, of 340", done.stderr)
+        self.assertEqual(sum(s["path"].endswith("/pullrequests") for s in self.server.seen), 100)
+
+    def test_prs_refusals(self):
+        self.assertIn("specify search keywords or flags", self.bb("search", "prs", code=1).stderr)
+        self.assertIn("must be between 1 and 1000", self.bb("search", "prs", "x", "-L", "1001", code=1).stderr)
+        self.assertIn("invalid date", self.bb("search", "prs", "--created", "2026-01-01 OR id > 0", code=1).stderr)
+        self.assertIn("no labels", self.bb("search", "prs", "--label", "bug", code=1).stderr)
+        self.assertIn("can't search pull requests by", self.bb("search", "prs", "--", "-label:bug", code=1).stderr)
+        self.assertIn("git log --grep", self.bb("search", "commits", "x", code=1).stderr)
+
+    def test_every_json_field_works(self):
+        self.answers["GET", f"{REPO}/forks"] = self.answers["GET", f"{REPO}/watchers"] = {"values": [], "size": 4}
+        got = json.loads(self.bb("search", "prs", "x", "-R", "acme/shop", "--json", self.fields("search prs")).stdout)[0]
+        self.assertEqual(sorted(got), sorted(self.fields("search prs").split(",")))
+        self.assertEqual((got["state"], got["number"], got["repository"]["nameWithOwner"], got["author"]["login"]), ("open", 12, "acme/shop", "Ana"))
+        got = json.loads(self.bb("search", "issues", "x", "--json", self.fields("search issues")).stdout)[0]
+        self.assertEqual(sorted(got), sorted(self.fields("search issues").split(",")))
+        self.assertEqual((got["state"], got["number"], got["repository"]["name"], got["commentsCount"], got["title"]), ("open", 12, "SHOP", 2, "Cart: it's broken!"))
+        got = json.loads(self.bb("search", "repos", "x", "--owner", "acme", "--json", self.fields("search repos")).stdout)[0]
+        self.assertEqual(sorted(got), sorted(self.fields("search repos").split(",")))
+        self.assertEqual((got["fullName"], got["forksCount"], got["watchersCount"], got["visibility"], got["defaultBranch"], got["size"]), ("acme/shop", 4, 4, "private", "main", 4))
+
+    def test_repos(self):
+        self.assertEqual(self.bb("search", "repos", "shop", "--language", "Python", "--visibility", "private").stdout,
+                         "bee/hive\tA shop\tpublic\t2026-04-01T00:00:00Z\nacme/shop\tA shop\tprivate\t2026-03-10T12:00:00Z\n")
+        self.assertEqual(self.asked("/repositories/acme")[0]["q"], ['(name ~ "shop" OR description ~ "shop") AND is_private = true AND language = "python" AND parent = null'])
+        self.bb("search", "repos", "--owner", "acme", "--include-forks", "true", "--match", "name", "shop")
+        self.assertEqual(self.last()["query"]["q"], ['(name ~ "shop")'])
+        self.assertIn("no stars", self.bb("search", "repos", "--stars", ">5", code=1).stderr)
+
+    def test_issues(self):
+        self.assertEqual(self.bb("search", "issues", "cart", "two words", "--assignee", "@me", "--state", "open", "-R", "shop").stdout,
+                         "SHOP\tSHOP-12\topen\tCart: it's broken!\tbug, ui\t2026-03-11T12:00:00Z\n")
+        self.assertEqual(self.body()["jql"], '(text ~ "cart") AND (text ~ "\\"two words\\"") AND project IN ("SHOP") AND statusCategory != Done AND assignee = "a1" ORDER BY created DESC')
+        self.bb("search", "issues", "--no-label", "--closed", "2026-01-01..*", "--match", "title,comments", "x", "--sort", "updated", "--order", "asc")
+        self.assertEqual(self.body()["jql"], '(summary ~ "x" OR comment ~ "x") AND labels IS EMPTY AND resolutiondate >= "2026-01-01" ORDER BY updated ASC')
+        self.assertIn("takes a project's key", self.bb("search", "issues", "x", "-R", "acme/shop", code=1).stderr)
+
+    def found(self, **more):
+        return {"id": "req1", "repositories": [{"id": "r1", "ns": "acme", "name": "shop"}], "metadata": {"total_count": 2}, "pagination": {"has_more": False},
+                "matched_files": [{"path": "src/é.py", "version": FULL, "url": f"https://bitbucket.org/acme/shop/src/{FULL}/src/%C3%A9.py", "repositoryId": "r1",
+                                   "matched_chunks": [{"source_code": "def é():\n  é = panic(1)\n", "line_range": {"start": 4, "end": 5}, "matched_ranges": [[5, 6, 11]]}]}], **more}
+
+    def test_code(self):
+        self.answers["POST", "/workspaces/acme/codesearch"] = self.found()
+        self.answers["POST", "/workspaces/bee/codesearch"] = (403, {"error": {"message": "Search is off."}})
+        done = self.bb("search", "code", "panic", "std::x", "path:src", "--extension", ".py")
+        self.assertEqual(done.stdout, "acme/shop:src/é.py: é = panic(1)\n")
+        self.assertIn("! left out bee: Search is off. (HTTP 403)", done.stderr)
+        sent = next(json.loads(s["body"]) for s in self.server.seen if s["path"] == "/workspaces/acme/codesearch")
+        self.assertEqual(sent, {"query": {"search_term": "panic std::x", "filters": {"and": [{"attribute": "extension", "eq": "py"}, {"attribute": "path", "eq": "src"}]}}, "config": {"max_results": 30}})
+        self.assertIn("Search is off", self.bb("search", "code", "panic", "--owner", "bee", code=1).stderr)
+        self.assertIn("\x1b[30;43mpanic\x1b[0m(1)", self.bb("search", "code", "panic", "--owner", "acme", env={"CLICOLOR_FORCE": "1"}).stdout)
+        self.assertIn("needs a word", self.bb("search", "code", "--language", "go", code=1).stderr)
+
+    def test_code_reads_every_page_and_exports(self):
+        def page(seen):
+            more = "request_id" in json.loads(seen["body"])
+            return self.found(pagination={"has_more": not more, "next_cursor": "c"})
+        self.answers["POST", "/workspaces/acme/codesearch"] = page
+        got = json.loads(self.bb("search", "code", "panic", "-R", "acme/shop", "--json", self.fields("search code")).stdout)
+        self.assertEqual(len(got), 2)
+        sent = [json.loads(s["body"]) for s in self.server.seen if s["method"] == "POST"]
+        self.assertEqual(sent[0]["query"]["filters"], {"attribute": "repository", "eq": "shop"})
+        self.assertEqual((sent[1]["request_id"], sent[1]["pagination"], sent[1]["query"]), ("req1", {"next_cursor": "c"}, sent[0]["query"]))
+        self.assertEqual(got[0]["repository"], {"id": "{r}", "isFork": False, "isPrivate": True, "nameWithOwner": "acme/shop", "url": "https://bitbucket.org/acme/shop"})
+        match = got[0]["textMatches"][0]
+        start, end = match["matches"][0]["indices"]
+        self.assertEqual((match["fragment"].encode()[start:end], match["matches"][0]["text"]), (b"panic", "panic"))
+
+    def test_status(self):
+        shown = self.bb("status").stdout
+        self.assertEqual(shown, "Assigned Issues\nSHOP-12\tCart: it's broken!\n\nYour Pull Requests\nacme/shop#12\tFix the cart\n\n"
+                         "Review Requests\nbee/hive#7\tHive\nacme/shop#12\tFix the cart\n\nMentions\nBitbucket can't search for mentions\n")
+        self.assertIn("Your Pull Requests\nNothing here ^_^\n\nReview Requests\nbee/hive#7\tHive\n\n", self.bb("status", "-e", "acme/shop,web").stdout)
+        self.assertIn('AND project NOT IN ("WEB")', self.sent("POST", "search/jql")[-1]["jql"])
+        self.assertNotIn("bee/hive", self.bb("status", "--org", "acme").stdout)
+        del self.env["BB_JIRA_SITE"]
+        self.assertIn("Assigned Issues\nLog in to Jira", self.bb("status").stdout)
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_status_in_a_terminal(self):
+        import fcntl, pty, struct, termios
+        ours, theirs = pty.openpty()
+        fcntl.ioctl(theirs, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        child = subprocess.Popen([BB, "status"], stdout=theirs, env=self.env | {"NO_COLOR": "1"}, cwd=self.repo)
+        os.close(theirs)
+        shown = b""
+        try:
+            while part := os.read(ours, 4096):
+                shown += part
+        except OSError:
+            pass
+        os.close(ours)
+        self.assertEqual(child.wait(60), 0)
+        lines = shown.decode().replace("\r", "").splitlines()
+        self.assertEqual(lines[0].split("│")[1], " Your Pull Requests")
+        self.assertEqual({line.index("│") for line in lines if line}, {38})
 
 
 class Settings(Work):

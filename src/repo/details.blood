@@ -30,10 +30,15 @@ pub fn chosen(call: bb.cli.Call) -> Repo needs { bb.System } fails { bb.Stop } {
 /// The workspace to use when none is named: BB_WORKSPACE, or the only one the user is in.
 pub fn own_workspace() -> str needs { bb.System } fails { bb.Stop } {
     if std.sys.Env.var_non_empty("BB_WORKSPACE") is .Some(name) { return name }
-    let all = [bb.json.text_at(entry, "workspace.slug") for entry in bb.api.pages("user/workspaces?pagelen=100", 1000)?.items]
+    let all = own_workspaces()?
     if all.len() == 1 { return all[0].clone() }
     if all.is_empty() { fail bb.stop("you aren't in any Bitbucket workspace") }
     fail bb.stop("you are in several workspaces (${std.text.join(all, ", ")}); name one, as in WORKSPACE/REPO, or set BB_WORKSPACE")
+}
+
+/// Every workspace the user is in.
+pub fn own_workspaces() -> Vec<str> needs { bb.System } fails { bb.Stop } {
+    [bb.json.text_at(entry, "workspace.slug") for entry in bb.api.pages("user/workspaces?pagelen=100", 1000)?.items]
 }
 
 /// The commit `ref` points to: a branch, a tag or a commit, or the main branch when empty.

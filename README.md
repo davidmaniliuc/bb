@@ -6,9 +6,10 @@ It's at an early stage: every command below is tested against a stand-in for Bit
 
 | Works | Over |
 |---|---|
-| `pr`, `repo`, `browse`, `org` | Bitbucket |
+| `pr`, `repo`, `browse`, `org`, `search code`, `search prs`, `search repos` | Bitbucket |
 | `run`, `workflow`, `cache`, `secret`, `variable` | Bitbucket Pipelines |
-| `issue`, `label list` | Jira Cloud |
+| `issue`, `label list`, `search issues` | Jira Cloud |
+| `status` | Both |
 | `auth`, `api`, `config`, `alias`, `extension`, `completion` | |
 
 Every other `gh` command exists too: it says that it isn't ready yet, or why Bitbucket can't do it and what to use instead. Flags work the same way.

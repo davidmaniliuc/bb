@@ -1,0 +1,41 @@
+namespace bb.pulls
+
+/// Which pull requests to list: their states in Bitbucket's words, and conditions of its filter
+/// language. `author` stands apart because one endpoint takes it in its path.
+pub struct Filter {
+    states: Vec<str> = []
+    conditions: Vec<str> = []
+    author: str = ""
+}
+
+/// gh's `closed` leaves merged ones in, because GitHub counts them as closed.
+pub fn states_named(name: str) -> Option<Vec<str>> {
+    match name {
+        "open" => .Some(["OPEN"]),
+        "merged" => .Some(["MERGED"]),
+        "closed" => .Some(["MERGED", "DECLINED", "SUPERSEDED"]),
+        "all" => .Some(["OPEN", "MERGED", "DECLINED", "SUPERSEDED"]),
+        _ => .None,
+    }
+}
+
+/// Adds one word of a search: text to look for in `fields`, or a qualifier such as `author:ana`.
+pub fn Filter.read_word(mut f: Filter, word: str, fields: Vec<str>) needs { bb.System } fails { bb.Stop } {
+    let (key, value) = bb.text.cut(word, ":")
+    let .Some(value) = value else {
+        let text = bb.api.filter_word(word)
+        f.conditions.push("(${std.text.join(["$field ~ $text" for field in fields], " OR ")})")
+        return
+    }
+    match key {
+        "author" => f.author = value,
+        "reviewer" | "review-requested" => f.conditions.push(person_filter("reviewers", value)?),
+        "base" => f.conditions.push("destination.branch.name = ${bb.api.filter_word(value)}"),
+        "head" => f.conditions.push("source.branch.name = ${bb.api.filter_word(value)}"),
+        "draft" if value is "true" | "false" => f.conditions.push("draft = $value"),
+        "is" | "state" if value == "draft" => f.conditions.push("draft = true"),
+        "is" | "type" if value == "pr" => {},
+        "is" | "state" if states_named(value).is_some() => f.states = states_named(value) ?? [],
+        _ => fail bb.stop("Bitbucket can't search pull requests by ${bb.text.quoted(word)}; use words, author:, reviewer:, base:, head:, draft: or state:"),
+    }
+}

@@ -1,0 +1,124 @@
+namespace bb.commands.search
+
+pub fn issues(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let limit = read_limit(call)?
+    let wanted = bb.output.json_wanted(command, call)?
+    let sort = one_of(call, "sort", ["created", "updated"])?
+    let order = one_of(call, "order", ["asc", "desc"])? ?? "desc"
+    let site = bb.jira.site()?
+    let jql = std.text.join(read_issue_conditions(site, call)?, " AND ")
+    if jql.is_empty() { fail bb.misuse("specify search keywords or flags") }
+    let ordered = "$jql ORDER BY ${sort ?? "created"} ${if sort.is_some() { order.upper() } else { "DESC" }}"
+    if call.on("web") { return bb.platform.open_browser("https://${site.host}/issues/?jql=${bb.api.escaped(ordered)}")? }
+    let found = site.search(ordered, limit)?
+    if wanted is .Some(fields) {
+        let out: Vec<std.json.Value> = []
+        for issue in found {
+            let members: Vec<(str, std.json.Value)> = []
+            for name in fields { members.push((name.clone(), issue_field(issue, name)?)) }
+            out.push(bb.json.object(members))
+        }
+        return bb.output.print_json(bb.json.array(out), call)?
+    }
+    if found.is_empty() { return no_results("no issues matched your search") }
+    let tty = std.sys.Stdio.is_tty(1)
+    if tty {
+        // The count is Jira's estimate, so it can lag behind what was just listed.
+        bb.platform.print("\nShowing ${found.len()} of ${std.num.max(site.count(jql)?, found.len())} issues\n\n")?
+    }
+    let table = bb.output.Table { headers: ["repo", "id", "title", "labels", "updated"] }
+    for issue in found {
+        let row: Vec<bb.output.Cell> = [bb.output.plain(project_of(issue)), bb.output.Cell { text: issue.key(), style: if issue.is_closed() { "35" } else { "32" } }]
+        if !tty { row.push(bb.output.plain(issue.state().lower())) }
+        row.push(bb.output.plain(bb.text.one_line(issue.title())))
+        row.push(bb.output.plain(std.text.join(issue.labels(), ", ")))
+        row.push(bb.output.time_cell(issue.updated_at()))
+        table.rows.push(row)
+    }
+    bb.output.print_table(table)?
+}
+
+/// The key of its project, `SHOP` for `SHOP-12`.
+priv fn project_of(issue: bb.jira.Issue) -> str { bb.text.cut(issue.key(), "-").0 }
+
+priv fn quoted(text: str) -> str { bb.api.filter_word(text) }
+
+priv fn read_issue_conditions(site: bb.jira.Site, call: bb.cli.Call) -> Vec<str> needs { bb.System } fails { bb.Stop } {
+    let fields: Vec<str> = []
+    for name in call.list("match") {
+        fields.push(match name {
+            "title" => "summary",
+            "body" => "description",
+            "comments" => "comment",
+            _ => fail bb.misuse("invalid argument ${bb.text.quoted(name)} for \"--match\" flag: valid values are {title|body|comments}"),
+        })
+    }
+    if fields.is_empty() { fields = ["text"] }
+    let out: Vec<str> = []
+    let projects: Vec<str> = []
+    for key in call.list("repo") { projects.push(key.clone()) }
+    for word in query_words(call) {
+        let (key, value) = bb.text.cut(word, ":")
+        let .Some(value) = value else {
+            // Jira looks for a phrase when it has quotes of its own.
+            let text = quoted(if word.contains(" ") { quoted(word) } else { word.clone() })
+            out.push("(${std.text.join(["$field ~ $text" for field in fields], " OR ")})")
+            continue
+        }
+        match key {
+            "repo" => projects.push(value),
+            "is" | "type" if value == "issue" => {},
+            "is" | "state" if value is "open" | "closed" => out.push(state_condition(value)),
+            "author" | "assignee" => out.push(person_condition(site, key, value)?),
+            "label" => out.push("labels = ${quoted(value)}"),
+            "milestone" => out.push("fixVersion = ${quoted(value)}"),
+            _ => fail bb.stop("Jira can't search issues by ${bb.text.quoted(word)}; use words, repo:, author:, assignee:, label:, milestone: or state:"),
+        }
+    }
+    for key in projects {
+        if key.contains("/") { fail bb.stop("issues live in Jira, so `--repo` takes a project's key, such as SHOP, not $key") }
+    }
+    if !projects.is_empty() { out.push("project IN (${std.text.join([quoted(key.upper()) for key in projects], ", ")})") }
+    if one_of(call, "state", ["open", "closed"])? is .Some(state) { out.push(state_condition(state)) }
+    for key in ["author", "assignee"] {
+        if call.text(key) is .Some(who) { out.push(person_condition(site, key, who)?) }
+    }
+    for label in call.list("label") { out.push("labels = ${quoted(label)}") }
+    if call.text("milestone") is .Some(name) { out.push("fixVersion = ${quoted(name)}") }
+    for (flag, field) in [("no-assignee", "assignee"), ("no-label", "labels"), ("no-milestone", "fixVersion")] {
+        if call.given(flag) { out.push("$field IS ${if call.on(flag) { "" } else { "NOT " }}EMPTY") }
+    }
+    for (flag, field) in [("created", "created"), ("updated", "updated"), ("closed", "resolutiondate")] {
+        if call.text(flag) is .Some(text) {
+            for condition in jira_dates(field, text)? { out.push(condition.clone()) }
+        }
+    }
+    out
+}
+
+priv fn state_condition(state: str) -> str { "statusCategory ${if state == "open" { "!=" } else { "=" }} Done" }
+
+priv fn person_condition(site: bb.jira.Site, role: str, who: str) -> str needs { bb.System } fails { bb.Stop } {
+    "${if role == "author" { "reporter" } else { "assignee" }} = ${quoted(site.find_person(who)?)}"
+}
+
+/// One field under its gh name.
+priv fn issue_field(issue: bb.jira.Issue, name: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    match name {
+        "assignees" => {
+            let person = bb.json.value_at(issue.data, "fields.assignee")
+            bb.json.array(if person is .Null { [] } else { [jira_user(person)] })
+        },
+        "author" => jira_user(bb.json.value_at(issue.data, "fields.reporter")),
+        "authorAssociation" => bb.json.string("NONE"),
+        "commentsCount" => bb.json.number(issue.comments()?.len()),
+        "isLocked" | "isPullRequest" => bb.json.boolean(false),
+        "repository" => bb.json.object([("name", bb.json.string(project_of(issue))), ("nameWithOwner", bb.json.string(project_of(issue)))]),
+        "state" => bb.json.string(issue.state().lower()),
+        _ => bb.json.value_at(issue.export([name.clone()])?, name),
+    }
+}
+
+priv fn jira_user(person: std.json.Value) -> std.json.Value {
+    user(bb.json.text_at(person, "accountId"), bb.json.text_at(person, "displayName"), bb.json.text_at(person, "accountType") == "app", "")
+}
