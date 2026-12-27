@@ -7,4 +7,5 @@
 *.o
 *.obj
 /bb
+/dist/
 __pycache__/

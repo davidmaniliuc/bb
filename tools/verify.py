@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Run every check bb has, in the order that fails fastest."""
+"""Run every check bb has, in the order that fails fastest.
+
+BB_TARGET builds bb for another target than this machine's usual one, such as x86_64-unknown-linux-musl.
+"""
 import os
 import pathlib
 import subprocess
@@ -17,7 +20,8 @@ def run(*command):
 run("blood", "pkg", "fetch")
 run("blood", "check", "src")
 run("blood", "test")
-run("blood", "build", "bb.main", "-o", BB)
+target = os.environ.get("BB_TARGET")
+run("blood", "build", "bb.main", "-o", BB, *(["--target", target] if target else []))
 run(sys.executable, "tests/e2e.py", *sys.argv[1:])
 try:
     version = subprocess.run(["gh", "--version"], capture_output=True, text=True).stdout.split()[2]

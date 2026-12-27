@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1568,6 +1569,21 @@ class Settings(Work):
             script = self.bb("completion", "-s", "powershell").stdout
             line = "[Management.Automation.CommandCompletion]::CompleteInput('bb pr che', 9, $null).CompletionMatches.CompletionText"
             self.assertEqual(shell("pwsh", "-NoProfile", "-Command", script + "\n" + line, stdin=""), ["checkout", "checks"])
+
+
+class Skill(Case):
+    def test_its_commands_and_flags_work(self):
+        text = (ROOT / "skills/bb/SKILL.md").read_text(encoding="utf-8")
+        lines = [line for block in re.findall(r"```sh\n(.*?)```", text, re.S) for line in block.splitlines()]
+        self.assertGreater(len(lines), 20)
+        for line in lines:
+            words = shlex.split(line)
+            command = words[1:3] if words[1] not in ("api", "status") else words[1:2]
+            shown = self.bb(*command, "--help").stdout
+            self.assertNotIn("NOT AVAILABLE", shown, line)
+            works = shown.split("UNAVAILABLE FLAGS")[0]
+            for flag in [w for w in words if w.startswith("--")]:
+                self.assertRegex(works, rf"(?m)^ .*{flag}\b", line)
 
 
 if __name__ == "__main__":

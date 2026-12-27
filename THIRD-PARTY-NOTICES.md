@@ -2,7 +2,7 @@
 
 ## GitHub CLI
 
-Command names, flags and one-line summaries in `src/command_table.blood` come from [GitHub CLI](https://github.com/cli/cli).
+Command names, flags and one-line summaries in `src/cli/command_table.blood` come from [GitHub CLI](https://github.com/cli/cli).
 
 ```text
 MIT License
@@ -28,14 +28,42 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## bjq and regex
+## Blood: its runtime and standard library, bjq, regex and yaml
 
-The built `bb` includes `bjq` and `regex` from [Blood](https://github.com/anomalyco/blood).
+The built `bb` includes these parts of [Blood](https://github.com/anomalyco/blood).
 
 ```text
 MIT License
 
 Copyright (c) 2026 Anomaly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## musl
+
+The Linux builds include the C library [musl](https://musl.libc.org).
+
+```text
+MIT License
+
+Copyright © 2005-2020 Rich Felker, et al.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

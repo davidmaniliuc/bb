@@ -9,6 +9,8 @@ concurrency:
   cancel-in-progress: true
 env:
   BLOOD: 0.0.25
+  # What the tests run is what a release ships, so it has to run on any processor.
+  BLOOD_CPU: generic
 jobs:
   windows:
     runs-on: windows-2025
@@ -30,19 +32,41 @@ jobs:
           "$dir\root\bin" | Out-File -Append $env:GITHUB_PATH
           "$env:ProgramFiles\LLVM\bin" | Out-File -Append $env:GITHUB_PATH
       - run: python tools/verify.py
+      - run: python tools/package.py bb-windows-x86_64
+      - name: Try the install script, in both PowerShells and twice
+        run: |
+          $hash = (Get-FileHash dist\bb-windows-x86_64.zip).Hash.ToLower()
+          "$hash  bb-windows-x86_64.zip" | Out-File -Encoding ascii dist\SHA256SUMS
+          $env:BB_DOWNLOAD_URL = "file:///$($PWD.Path -replace '\\', '/')/dist"
+          $env:BB_SKILL = 1
+          foreach ($shell in 'pwsh', 'powershell') {
+            & $shell -NoProfile -Command 'Get-Content -Raw install.ps1 | Invoke-Expression; bb --version; if (-not $?) { exit 1 }'
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (@($path -split ';' | Where-Object { $_ -like '*\Programs\bb' }).Count -ne 1) { throw "bb isn't on the PATH once: $path" }
+          if (-not (Test-Path "$HOME\.claude\skills\bb\SKILL.md")) { throw 'no skill' }
+          "0000  bb-windows-x86_64.zip" | Out-File -Encoding ascii dist\SHA256SUMS
+          pwsh -NoProfile -Command 'Get-Content -Raw install.ps1 | Invoke-Expression'
+          if ($LASTEXITCODE -eq 0) { throw 'a damaged download was installed' }
+          Remove-Item dist\SHA256SUMS
+          exit 0
       - uses: actions/upload-artifact@v4
         with:
-          name: bb-windows
-          path: bb.exe
+          name: bb-windows-x86_64
+          path: dist
   unix:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, host: linux-x86_64}
-          - {os: macos-15, host: macos-arm64}
+          - {os: ubuntu-24.04, host: linux-x86_64, target: x86_64-unknown-linux-musl}
+          - {os: ubuntu-24.04-arm, host: linux-arm64, target: aarch64-unknown-linux-musl}
+          - {os: macos-15, host: macos-arm64, target: macos-arm64}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      BB_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Blood
@@ -56,4 +80,47 @@ jobs:
           grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c
           tar -xzf "$archive" -C root
           echo "$dir/root" >>"$GITHUB_PATH"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -qqy musl-tools
       - run: python3 tools/verify.py
+      - run: python3 tools/package.py "bb-${{ matrix.host }}"
+      - name: Build for Intel Macs
+        if: runner.os == 'macOS'
+        run: |
+          blood build bb.main --target macos-x64 -o "$RUNNER_TEMP/bb-x64"
+          python3 tools/package.py bb-macos-x86_64 "$RUNNER_TEMP/bb-x64"
+      - name: Try the install script, twice
+        run: |
+          (cd dist && shasum -a 256 -- *.tar.gz >SHA256SUMS)
+          export BB_DOWNLOAD_URL="file://$PWD/dist" BB_SKILL=1 HOME="$RUNNER_TEMP/home"
+          mkdir "$HOME"
+          sh <install.sh && sh <install.sh
+          "$HOME/.local/bin/bb" --version
+          cmp skills/bb/SKILL.md "$HOME/.claude/skills/bb/SKILL.md"
+          sed 's/^......../00000000/' dist/SHA256SUMS >sums && mv sums dist/SHA256SUMS
+          if sh <install.sh; then echo "a damaged download was installed"; exit 1; fi
+          rm dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bb-${{ matrix.host }}
+          path: dist
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, unix]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -qF "VERSION: str = \"${GITHUB_REF_NAME#v}\"" src/bb.blood || { echo "src/bb.blood has another version than $GITHUB_REF_NAME"; exit 1; }
+          cd dist
+          test "$(ls | wc -l)" -eq 5
+          sha256sum -- * >SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes -- *
