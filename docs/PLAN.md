@@ -90,6 +90,7 @@ While a request runs, gh's spinner turns on stderr if both stdout and stderr are
 - `bb update` isn't in gh. It downloads the newest release's own `install.sh` or `install.ps1` and runs it on the folder bb is in, so there is one way to install.
   The new bb then runs `bb skill update`.
 - `bb skill install` installs only bb's own skill. The agents and folders in `src/skills/agents.blood` are those of gh 2.108.0 (`internal/skills/registry`).
+- `bb skill workflow` isn't in gh. It keeps the user's text about their team in `workflow.md` of bb's folder, and the skill tells agents to run it. The text isn't copied into the installed skills: an update would overwrite it, and a project's copy could publish it.
 - `bb skill update` leaves alone a copy that `gh skill` installed, which has GitHub's details in its header.
 
 ## Command mapping

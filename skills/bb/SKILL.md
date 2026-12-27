@@ -11,6 +11,8 @@ What Bitbucket can't do fails with exit code 1 and says what to use instead. Rea
 
 ## Before you start
 
+- Run `bb skill workflow`. It prints how the user's team works, such as branch names, statuses and reviewers. Follow it over the examples below; the project's own instructions come first. No output means nothing is written.
+  When the user explains a habit of their team that should last, offer to add it: `bb skill workflow --body-file -` replaces the whole text, so send the old one with it.
 - `git remote -v` shows bitbucket.org? Use `bb`, not `gh`. It finds the repository from the remotes; elsewhere pass `-R WORKSPACE/REPO`.
 - `bb auth status` fails when there is no login, and other commands then exit with code 4. Ask the user to run `bb auth login` themselves.
   Never ask for a token, and never print one (`bb auth token`, `--show-token`).

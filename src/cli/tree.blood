@@ -63,6 +63,9 @@ F		add-link	type=issue	Link it to another issue, such as "relates to=SHOP-3"
 F		remove-link	issue	Remove the links to another issue
 F		add-watcher	login	Add people who watch the issue. Use "@me" for yourself.
 F		remove-watcher	login	Remove people who watch the issue
+C	skill workflow		AVAILABLE COMMANDS	bb skill workflow [flags]	Show or change what agents know about how your team works
+F	e	edit		Write it in an editor
+F	F	body-file	file	Read it from a file (use "-" to read from standard input)
 C	issue clone		TARGETED COMMANDS	bb issue clone {<number> | <url>} [flags]	Copy an issue, with its fields and files
 F		to	key	Make the copy in another project
 F	t	title	string	Title for the copy

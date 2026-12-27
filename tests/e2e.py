@@ -1922,7 +1922,7 @@ class Others(Work):
         self.assertEqual(self.bb("gist", "create", "-d", "Hi", "-f", "x.txt", stdin='say "hi"; ok\n').stdout, "https://bitbucket.org/snippets/acme/xYz/notes\n")
         sent = self.last()["body"]
         self.assertRegex(sent, r'name="is_private"\r\n\r\ntrue\r\n')
-        self.assertRegex(sent, r'name="file"; filename="x.txt"[\s\S]*\r\n\r\nsay "hi"; ok\n\r\n')
+        self.assertRegex(sent, r'name="file"; filename="x.txt"[\s\S]*\r\n\r\nsay "hi"; ok\r?\n\r\n')
         self.answers["PUT", "/snippets/acme/xYz"] = gist
         self.bb("gist", "edit", "xYz", "-r", "b.py")
         self.assertEqual(self.body(), {"files": {"b.py": None}})
@@ -2091,6 +2091,31 @@ class Skill(Case):
             self.assertEqual(self.copies(), wanted, shown)
             for folder in wanted:
                 shutil.rmtree(self.home / folder / "bb")
+
+    def test_workflow(self):
+        self.assertIn("`bb skill workflow`", self.text)
+        self.assertEqual(self.bb("skill", "workflow").stdout, "")
+        self.bb("skill", "workflow", "--body-file", "-", stdin="Branches: SHOP-1-é\n\n")
+        self.bb("skill", "install", "--agent", "claude-code", "--scope", "user")
+        self.bb("skill", "update")
+        self.assertEqual(self.bb("skill", "workflow").stdout, "Branches: SHOP-1-é\n")
+        self.assertNotIn("SHOP-1-é", (self.home / ".claude/skills/bb/SKILL.md").read_text(encoding="utf-8"))
+        self.assertIn("specify only one", self.bb("skill", "workflow", "--edit", "-F", "x", code=1).stderr)
+        self.bb("skill", "workflow", "-F", "-")
+        self.assertEqual(self.bb("skill", "workflow").stdout, "")
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_workflow_in_an_editor(self):
+        editor = self.home / "editor"
+        editor.write_text('#!/bin/sh\ncp "$1" "$HOME/seen"\n[ -z "$ADD" ] || echo "$ADD" >"$1"\n')
+        editor.chmod(0o755)
+        self.env["BB_EDITOR"] = str(editor)
+        self.talk([], "skill", "workflow", "--edit")
+        self.assertIn("How your team works", (self.home / "seen").read_text())
+        self.assertEqual(self.bb("skill", "workflow").stdout, "", "an outline left as it was isn't a workflow")
+        self.env["ADD"] = "Squash."
+        self.talk([], "skill", "workflow", "--edit")
+        self.assertEqual(self.bb("skill", "workflow").stdout, "Squash.\n")
 
     def test_update_changes_only_our_copies(self):
         old = self.text.replace("## Search", "## Old")

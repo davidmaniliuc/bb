@@ -144,6 +144,13 @@ priv fn description(path: str) -> Option<str> {
             Brings the installed copies of bb's skill to the version in this bb: those in your home
             folder, and those in the current project. `bb update` does this by itself.
             """),
+        "skill workflow" => .Some("""
+            Shows what you wrote about how your team works: branch names, Jira statuses, reviewers,
+            how to merge. bb's skill tells agents to read it before they start.
+
+            It is one text for all your projects and agents, kept in bb's own folder. `bb update`
+            leaves it alone. Save an empty text to remove it.
+            """),
         "update" => .Some("""
             Installs the newest release of bb in the place of this one, and updates the skill for
             AI agents where it is installed.
@@ -169,6 +176,7 @@ priv fn examples(path: str) -> Vec<str> {
             "bb issue list --jql 'assignee = currentUser() AND statusCategory != Done ORDER BY priority DESC, due ASC'",
         ],
         "issue edit" => ["bb issue edit SHOP-12 --status 'In Review'", "bb issue edit SHOP-12 --add-label bug --add-assignee @me"],
+        "skill workflow" => ["bb skill workflow --edit", "bb skill workflow --body-file team.md"],
         "skill install" => ["bb skill install", "bb skill install --agent claude-code,codex --scope user"],
         _ => [],
     }

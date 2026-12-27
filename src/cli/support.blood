@@ -45,6 +45,7 @@ priv fn ready_flags(path: str) -> Option<str> {
         "status" => .Some("exclude,org"),
         "skill install" => .Some("agent,dir,force,scope"),
         "skill update" | "update" => .Some(""),
+        "skill workflow" => .Some("body-file,edit"),
         "gist clone" => .Some(""),
         "gist create" => .Some("desc,filename,public,web"),
         "gist delete" => .Some("yes"),

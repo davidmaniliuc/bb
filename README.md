@@ -49,7 +49,9 @@ Set up bb, a command-line tool for Bitbucket and Jira that works like GitHub's g
    Never ask me for a token, and never print one.
 4. If this repository has issues in Jira and `git config bb.jira-project` is empty, ask me for the project's key,
    then run `git config bb.jira-project KEY`.
-5. Check that `bb pr list` and `bb issue list` work, and tell me what you set up and what is left for me to do.
+5. Run `bb skill workflow`. If it prints nothing, ask me how my team works (branch names, Jira statuses, reviewers, how we merge),
+   show me a short text, and save it with `bb skill workflow --body-file -`.
+6. Check that `bb pr list` and `bb issue list` work, and tell me what you set up and what is left for me to do.
 ```
 
 The agent never sees your tokens: you log in yourself.
@@ -64,6 +66,15 @@ bb skill install
 
 It asks which agents you use, and knows about 40 of them. In a script, name them: `bb skill install --agent claude-code,codex --scope user`.
 `bb update` updates the skill too.
+
+Tell your agents how your team works, such as branch names, Jira statuses and reviewers:
+
+```sh
+bb skill workflow --edit
+```
+
+The skill has them read it before they start. The text stays on your computer, serves all your projects, and updates leave it alone.
+To share one with your team, save a file with `bb skill workflow --body-file team.md`.
 
 ## Build
 
