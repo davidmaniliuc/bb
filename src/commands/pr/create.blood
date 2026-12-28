@@ -135,10 +135,9 @@ priv fn push(remote: str, branch: str) needs { std.sys.Env, std.sys.Process } fa
 }
 
 priv fn already_open(repo: bb.repo.Repo, source: Source, base: str) -> Option<bb.pulls.PullRequest> needs { bb.System } fails { bb.Stop } {
-    let query = bb.api.with_query("${repo.api_path()}/pullrequests", [
-        ("state", "OPEN"),
-        ("q", "source.branch.name = ${bb.api.filter_word(source.branch)} AND destination.branch.name = ${bb.api.filter_word(base)}"),
-    ])
+    let query = bb.api.with_query("${repo.api_path()}/pullrequests", bb.pulls.query_for(["OPEN"], [
+        "source.branch.name = ${bb.api.filter_word(source.branch)}", "destination.branch.name = ${bb.api.filter_word(base)}",
+    ]))
     for data in bb.api.pages(query, 50)?.items {
         let pull = bb.pulls.PullRequest { repo: repo.clone(), data: data.clone() }
         if pull.head_repo() == .Some(source.repo.clone()) { return .Some(pull) }

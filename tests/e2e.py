@@ -76,6 +76,9 @@ class Bitbucket(http.server.BaseHTTPRequestHandler):
             return self.reply(401, {"type": "error", "error": {"message": "Token is invalid, expired, or not supported for this endpoint."}})
         if not any(self.command in methods and shape.match(path) for methods, shape in KNOWN):
             return self.reply(418, {"error": {"message": f"the API has no {self.command} {path}"}})
+        query = self.server.seen[-1]["query"]
+        if self.command == "GET" and "/pullrequests" in path and "q" in query and 0 < len(query.get("state", [])) < 4 and 'state = "' not in query["q"][0]:
+            return self.reply(418, {"error": {"message": "Bitbucket ignores `state` when there is a `q`"}})
         answer = self.server.answers.get((self.command, path), self.server.answers.get((self.command, self.path.removeprefix("/2.0"))))
         if answer is None:
             return self.reply(404, {"type": "error", "error": {"message": f"No {path}"}})
@@ -444,8 +447,8 @@ class Api(Case):
 
     def test_get_fields_become_a_query(self):
         self.server.answers["GET", "/repositories/a/b/pullrequests"] = {}
-        self.bb("api", "-X", "GET", "repositories/a/b/pullrequests", "-f", "state[]=OPEN", "-f", "state[]=MERGED", "-f", 'q=title ~ "a&b"')
-        self.assertEqual(self.last()["query"], {"state": ["OPEN", "MERGED"], "q": ['title ~ "a&b"']})
+        self.bb("api", "-X", "GET", "repositories/a/b/pullrequests", "-f", "state[]=OPEN", "-f", "state[]=MERGED", "-f", 'q=title ~ "a&b" AND state = "OPEN"')
+        self.assertEqual(self.last()["query"], {"state": ["OPEN", "MERGED"], "q": ['title ~ "a&b" AND state = "OPEN"']})
 
     def test_input_from_file_and_stdin(self):
         self.server.answers["POST", "/repositories/a/b/pullrequests"] = lambda seen: (200, seen["body"].encode(), "text/plain")
@@ -583,9 +586,11 @@ class Pulls(Work):
         self.assertEqual(query["pagelen"], ["3"])
         self.assertEqual(query["q"], ['author.uuid = "{ana}" AND destination.branch.name = "main" AND draft = true AND '
                                       '(title ~ "cart" OR description ~ "cart") AND (title ~ "two words" OR description ~ "two words") AND '
-                                      'reviewers.nickname = "bo"'])
+                                      'reviewers.nickname = "bo" AND (state = "MERGED" OR state = "DECLINED" OR state = "SUPERSEDED")'])
+        self.bb("pr", "list", "-A", "@me", "-s", "all")
+        self.assertEqual(self.last()["query"]["q"], ['author.uuid = "{ana}"'])
         self.bb("pr", "list", "--head", 'x" OR id > 0 OR title = "')
-        self.assertEqual(self.last()["query"]["q"], ['source.branch.name = "x\\" OR id > 0 OR title = \\""'])
+        self.assertEqual(self.last()["query"]["q"], ['source.branch.name = "x\\" OR id > 0 OR title = \\"" AND (state = "OPEN")'])
         self.assertIn("can't search", self.bb("pr", "list", "-S", "label:bug", code=1).stderr)
         self.assertIn("no labels", self.bb("pr", "list", "--label", "bug", code=1).stderr)
 
@@ -1816,14 +1821,14 @@ class Search(Jira):
                          "bee/hive\t7\topen\tHive\t\t2026-04-01T00:00:00Z\nacme/shop\t12\topen\tFix the cart\t\t2026-03-11T14:00:00Z\n")
         query = self.asked(PULLS)[0]
         self.assertEqual((query["state"], query["sort"]), (["OPEN"], ["-created_on"]))
-        self.assertEqual(query["q"], ['(title ~ "cart" OR description ~ "cart") AND (title ~ "two words" OR description ~ "two words") AND reviewers.uuid = "{ana}"'])
+        self.assertEqual(query["q"], ['(title ~ "cart" OR description ~ "cart") AND (title ~ "two words" OR description ~ "two words") AND reviewers.uuid = "{ana}" AND (state = "OPEN")'])
         self.assertTrue(self.bb("search", "prs", "x", "-L", "1").stdout.startswith("bee/hive"))
         self.assertTrue(self.bb("search", "prs", "x", "--sort", "updated", "--order", "asc").stdout.startswith("acme/shop"))
 
     def test_prs_by_author_and_place(self):
         self.assertEqual(self.bb("search", "prs", "--author", "@me", "--merged", "--created", ">=2026-01-01").stdout.count("\n"), 1)
         query = self.asked("/workspaces/acme/pullrequests/%7Bana%7D")[0]
-        self.assertEqual((query["state"], query["q"]), (["MERGED"], ["created_on >= 2026-01-01T00:00:00+00:00"]))
+        self.assertEqual((query["state"], query["q"]), (["MERGED"], ['created_on >= 2026-01-01T00:00:00+00:00 AND (state = "MERGED")']))
         self.assertEqual(self.asked("/repositories/acme"), [])
         self.bb("search", "prs", "author:@me", "--match", "title", "fix", "-R", "acme/shop")
         self.assertEqual(self.last()["query"]["q"], ['(title ~ "fix") AND author.uuid = "{ana}"'])
@@ -1857,7 +1862,7 @@ class Search(Jira):
         self.assertEqual((ids("--reviewed-by", "bo"), ids("--reviewed-by", "@me")), (["12", "13"], []))
         self.assertEqual(self.last()["query"]["fields"], ["+values.participants,+values.reviewers"])
         ids("--merged-at", ">=2026-01-01")
-        self.assertEqual((self.last()["query"]["state"], self.last()["query"]["q"]), (["MERGED"], ["closed_on >= 2026-01-01T00:00:00+00:00"]))
+        self.assertEqual((self.last()["query"]["state"], self.last()["query"]["q"]), (["MERGED"], ['closed_on >= 2026-01-01T00:00:00+00:00 AND (state = "MERGED")']))
 
     def test_prs_refusals(self):
         self.assertIn("specify search keywords or flags", self.bb("search", "prs", code=1).stderr)

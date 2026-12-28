@@ -54,6 +54,7 @@ Still to confirm against a real account:
 
 - `POST /workspaces/{workspace}/codesearch` searches code. Its answer names each file's repository by an ID that the spec doesn't explain,
   so bb reads the repository from the file's address. To confirm, along with whether columns count characters.
+- A list of pull requests ignores `state` as soon as it has a `q`, without an error, so bb puts the states in the `q` too.
 - Pull requests can be listed across a workspace only by author. Any other search asks each repository, eight at a time,
   and stops at the 100 that changed last (`src/pulls/search.blood`), because Bitbucket allows about 1000 requests an hour.
 

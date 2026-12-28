@@ -8,10 +8,9 @@ pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     let repo = bb.repo.base_repo(call)?
     if call.on("web") { return bb.platform.open_browser("${repo.web_url()}/pull-requests/")? }
     let filter = read_filter(call)?
-    let params: Vec<(str, str)> = [("state", state.clone()) for state in filter.states]
+    let params: Vec<(str, str)> = bb.pulls.query_for(filter.states, filter.conditions)
     params.push(("pagelen", "${std.num.min(limit, 50)}"))
     params.push(("sort", "-created_on"))
-    if !filter.conditions.is_empty() { params.push(("q", std.text.join(filter.conditions, " AND "))) }
     let page = bb.api.pages(bb.api.with_query("${repo.api_path()}/pullrequests", params), limit)?
     let pulls = [bb.pulls.PullRequest { repo: repo.clone(), data: data.clone() } for data in page.items]
     if wanted is .Some(fields) {

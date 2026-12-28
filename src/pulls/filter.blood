@@ -22,6 +22,17 @@ pub fn states_named(name: str) -> Option<Vec<str>> {
     }
 }
 
+/// The query parameters for pull requests in these states that meet every condition. Bitbucket
+/// ignores `state` when there is a `q`, so the states are in both.
+pub fn query_for(states: Vec<str>, conditions: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("state", state.clone()) for state in states]
+    if conditions.is_empty() { return out }
+    let all = conditions.clone()
+    if states.len() < 4 { all.push("(${std.text.join(["state = \"$state\"" for state in states], " OR ")})") }
+    out.push(("q", std.text.join(all, " AND ")))
+    out
+}
+
 /// Adds one word of a search: text to look for in `fields`, or a qualifier such as `author:ana`.
 pub fn Filter.read_word(mut f: Filter, word: str, fields: Vec<str>) needs { bb.System } fails { bb.Stop } {
     let (key, value) = bb.text.cut(word, ":")

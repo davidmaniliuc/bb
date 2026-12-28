@@ -29,7 +29,10 @@ pub fn status(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fa
 
 /// The open pull requests where the logged-in user is the `role`.
 priv fn open_ones(repo: bb.repo.Repo, role: str) -> Vec<bb.pulls.PullRequest> needs { bb.System } fails { bb.Stop } {
-    let path = bb.api.with_query("${repo.api_path()}/pullrequests", [("state", "OPEN"), ("sort", "-created_on"), ("pagelen", "$PER_GROUP"), ("q", bb.pulls.person_filter(role, "@me")?)])
+    let params = bb.pulls.query_for(["OPEN"], [bb.pulls.person_filter(role, "@me")?])
+    params.push(("sort", "-created_on"))
+    params.push(("pagelen", "$PER_GROUP"))
+    let path = bb.api.with_query("${repo.api_path()}/pullrequests", params)
     [bb.pulls.PullRequest { repo: repo.clone(), data: data.clone() } for data in bb.api.pages(path, PER_GROUP)?.items]
 }
 

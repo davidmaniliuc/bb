@@ -21,7 +21,7 @@ pub struct Found {
 /// The first `limit` pull requests that match, ordered by `sort`: `created_on` or `updated_on`,
 /// with a `-` in front for the newest first.
 pub fn search(scope: Scope, filter: Filter, sort: str, limit: u64) -> Found needs { bb.System } fails { bb.Stop } {
-    let params: Vec<(str, str)> = [("state", state.clone()) for state in filter.states]
+    let params: Vec<(str, str)> = []
     let checks_reviews = !filter.review.is_empty() || !filter.reviewed_by.is_empty()
     // How many of the first ones fit isn't known before they are read.
     let depth = if checks_reviews { std.num.max(limit, 200) } else { limit }
@@ -49,7 +49,7 @@ pub fn search(scope: Scope, filter: Filter, sort: str, limit: u64) -> Found need
         }
         places = ["${repo.api_path()}/pullrequests" for repo in repos]
     }
-    if !conditions.is_empty() { params.push(("q", std.text.join(conditions, " AND "))) }
+    for param in query_for(filter.states, conditions) { params.push(param.clone()) }
     let found = Found {}
     for page in read_each([bb.api.with_query(place, params) for place in places], depth)? {
         if !checks_reviews { found.total += page.total }

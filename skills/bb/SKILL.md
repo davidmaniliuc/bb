@@ -116,6 +116,7 @@ bb api repositories/{workspace}/{repo}/refs/tags --paginate --jq '.values[].name
 
 `{workspace}`, `{repo}` and `{branch}` are filled in from the current repository. Lists are under `.values`, not at the top as on GitHub.
 Fields make it a POST, so add `--method GET` to send them as a query.
+For pull requests, Bitbucket ignores `state=OPEN` next to a `q`: write `state = "OPEN"` inside the `q`.
 
 ## Releases, snippets and rules
 
