@@ -127,3 +127,55 @@ pub fn fits(pattern: str, text: str) -> bool {
     while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
     p == pattern.len()
 }
+
+/// `n` in base 16, with zeros in front up to `size` digits.
+pub fn hex(n: u64, size: u64) -> str {
+    let out = ""
+    let left = n
+    while left > 0 || out.is_empty() {
+        out = "${"0123456789abcdef"[left % 16..left % 16 + 1]}$out"
+        left = left / 16
+    }
+    if out.len() < size { "${std.text.repeat("0", size - out.len())}$out" } else { out }
+}
+
+/// A regular expression, ready to use.
+pub fn pattern(text: str) -> regex.Matcher fails { bb.Stop } {
+    regex.Matcher.compile(text, regex.CompileOptions { budget: .Runtime }) catch { e => fail bb.stop("invalid regular expression ${quoted(text)}: ${e.why}") }
+}
+
+/// Whether the path `text` fits a pattern as Go's `path.Match` reads it: `*` and `?` stop at a slash.
+pub fn path_fits(pattern: str, text: str) -> bool {
+    let made = "(?s)^"
+    let at: u64 = 0
+    let in_set = false
+    while at < pattern.len() {
+        let end = at + 1
+        while !pattern.is_char_boundary(end) { end += 1 }
+        let c = pattern[at..end].clone()
+        at = end
+        if c == "\\" && at < pattern.len() {
+            end = at + 1
+            while !pattern.is_char_boundary(end) { end += 1 }
+            made.push(literal(pattern[at..end].clone()))
+            at = end
+        } else if in_set {
+            in_set = c != "]"
+            made.push(if c is "[" | "&" | "~" { "\\$c" } else { c })
+        } else {
+            in_set = c == "["
+            made.push(match c {
+                "*" => "[^/]*",
+                "?" => "[^/]",
+                "[" => "[",
+                _ => literal(c),
+            })
+        }
+    }
+    // Like gh, a pattern that can't be read fits nothing.
+    let found = regex.Matcher.compile("$made$$", regex.CompileOptions { budget: .Runtime }) catch { _ => return false }
+    regex.is_match(found, text)
+}
+
+/// One character, as a regular expression for itself.
+priv fn literal(c: str) -> str { if "\\.+*?()|[]{}^$$-&~#".contains(c) { "\\$c" } else { c.clone() } }

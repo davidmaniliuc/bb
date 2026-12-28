@@ -43,6 +43,37 @@ pub fn help_topic(name: str) -> Option<str> {
 
             CLICOLOR_FORCE: set to anything but 0 to print colors even when the output is piped.
             """),
+        "formatting" => .Some("""
+            Commands print text for people on a terminal, and tab-separated lines for a program.
+            Many take `--json` with a comma-separated list of fields instead. `--json` alone lists the
+            fields there are.
+
+            `--jq` picks and reshapes the JSON with a jq expression. jq doesn't have to be installed:
+              bb pr list --json number,title --jq '.[].title'
+
+            `--template` writes the JSON with a Go template, as gh does:
+              bb pr list --json number,title,updatedAt --template \\
+                '{{range .}}{{tablerow .number .title (timeago .updatedAt)}}{{end}}'
+
+            Besides the functions of Go's text/template, except `call`, a template can use:
+              autocolor STYLE TEXT    like `color`, but only on a terminal
+              color STYLE TEXT        color text, such as `red`, `green+b` or `white:blue`
+              contains PART TEXT      whether TEXT has PART in it
+              hasPrefix START TEXT    whether TEXT starts with START
+              hasSuffix END TEXT      whether TEXT ends with END
+              hyperlink URL TEXT      a link that a terminal can open
+              join MARK LIST          the values of a list with MARK between them
+              pluck FIELD LIST        one field of every object in a list
+              regexMatch REGEX TEXT   whether a regular expression finds something in TEXT
+              replace OLD NEW TEXT    TEXT with NEW in place of every OLD
+              tablerow VALUE...       add a row to a table with aligned columns
+              tablerender             print the table so far
+              timeago TIME            how long ago a time was
+              timefmt LAYOUT TIME     a time in one of Go's layouts, such as `Jan 2, 2006`
+              truncate WIDTH TEXT     TEXT cut to a width
+
+            Go's templates: https://pkg.go.dev/text/template
+            """),
         "exit-codes" => .Some("""
             0: the command succeeded.
             1: it failed, or Bitbucket has no equivalent.
@@ -217,7 +248,7 @@ pub fn help_page(tree: Tree, at: u64, color: bool) -> str {
         section(mut out, group, std.text.join(rows, "\n"), color)
     }
     if command.path.is_empty() {
-        section(mut out, "HELP TOPICS", "environment\nexit-codes", color)
+        section(mut out, "HELP TOPICS", "environment\nexit-codes\nformatting", color)
     }
     let usable: Vec<Flag> = []
     let gaps: Vec<str> = []

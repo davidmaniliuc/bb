@@ -1,0 +1,365 @@
+namespace bb.template
+
+/// The functions of text/template and those gh adds. `call` is left out: JSON has nothing to call.
+priv fn is_function(name: str) -> bool {
+    let known: Vec<str> = ["and", "or", "not", "eq", "ne", "lt", "le", "gt", "ge", "index", "slice", "len", "print", "println", "printf", "html", "js", "urlquery",
+        "autocolor", "color", "hyperlink", "join", "pluck", "tablerender", "tablerow", "timeago", "timefmt", "truncate",
+        "contains", "hasPrefix", "hasSuffix", "regexMatch", "replace"]
+    known.contains(name)
+}
+
+/// How many arguments a function takes, for those that take a fixed number.
+priv fn arity(name: str) -> Option<u64> {
+    match name {
+        "not" | "len" | "timeago" => .Some(1),
+        "ne" | "lt" | "le" | "gt" | "ge" | "autocolor" | "color" | "hyperlink" | "join" | "pluck" | "timefmt" | "truncate" | "contains" | "hasPrefix" | "hasSuffix" | "regexMatch" => .Some(2),
+        "replace" => .Some(3),
+        "tablerender" => .Some(0),
+        _ => .None,
+    }
+}
+
+priv fn call_function(mut r: Run, name: str, args: Vec<Val>) -> Val fails { bb.Stop } {
+    let least: u64 = if name is "eq" | "index" | "slice" | "printf" { 1 } else { 0 }
+    if arity(name) is .Some(n) && n != args.len() { fail refused("wrong number of args for $name: want $n got ${args.len()}") }
+    if args.len() < least { fail refused("wrong number of args for $name: want at least $least got ${args.len()}") }
+    try { answer(mut r, name, args)? } catch { e => fail refused("error calling $name: ${e.message}") }
+}
+
+priv fn answer(mut r: Run, name: str, args: Vec<Val>) -> Val fails { bb.Stop } {
+    match name {
+        "not" => .Bool { value: !args[0].is_true() },
+        "eq" => {
+            if args.len() < 2 { fail bb.stop("missing argument for comparison") }
+            for other in args.slice(1, args.len()) {
+                if is_equal(args[0], other)? { return .Bool { value: true } }
+            }
+            .Bool { value: false }
+        },
+        "ne" => .Bool { value: !is_equal(args[0], args[1])? },
+        "lt" => .Bool { value: is_less(args[0], args[1])? },
+        "le" => .Bool { value: !is_less(args[1], args[0])? },
+        "gt" => .Bool { value: is_less(args[1], args[0])? },
+        "ge" => .Bool { value: !is_less(args[0], args[1])? },
+        "len" => .Int { value: (match args[0] {
+            .Text(value) => value.len(),
+            .List(items) => items.len(),
+            .Map(members) => members.len(),
+            _ => fail bb.stop("len of type ${args[0].kind()}"),
+        }).to_i64() },
+        "index" => index(args)?,
+        "slice" => slice(args)?,
+        "print" => text_val(joined(args, false)),
+        "println" => text_val("${joined(args, true)}\n"),
+        "printf" => text_val(printf(text_arg(args[0])?, args.slice(1, args.len()))),
+        "html" => text_val(only_text(args).replace("&", "&amp;").replace("'", "&#39;").replace("\"", "&#34;").replace("<", "&lt;").replace(">", "&gt;").replace("\0", "\u{fffd}")),
+        "js" => text_val(js_escaped(only_text(args))),
+        "urlquery" => text_val(query_escaped(only_text(args))),
+        "autocolor" | "color" => {
+            let text = args[1].scalar()?
+            text_val(if name == "color" || r.place.colored { painted(text_arg(args[0])?, text) } else { text })
+        },
+        "hyperlink" => {
+            let link = text_arg(args[0])?
+            let text = text_arg(args[1])?
+            text_val("\u{1b}]8;;$link\u{1b}\\${if text.is_empty() { link } else { text }}\u{1b}]8;;\u{1b}\\")
+        },
+        "join" => {
+            let mark = text_arg(args[0])?
+            let parts: Vec<str> = []
+            for item in list_arg(args[1])? { parts.push(item.scalar()?) }
+            text_val(std.text.join(parts, mark))
+        },
+        "pluck" => {
+            let field = text_arg(args[0])?
+            let out: Vec<Val> = []
+            for item in list_arg(args[1])? {
+                if !(item is .Map(_)) { fail bb.stop("expected a list of objects, got ${item.kind()}") }
+                out.push(item.member(field) ?? .Nil)
+            }
+            .List { items: out }
+        },
+        "tablerow" => {
+            let row: Vec<str> = []
+            for cell in args { row.push(cell.scalar()?) }
+            r.rows.push(row)
+            text_val("")
+        },
+        "tablerender" => {
+            print_rows(mut r)
+            text_val("")
+        },
+        "timeago" => text_val(time_ago(text_arg(args[0])?, r.place.now)?),
+        "timefmt" => text_val(formatted_time(text_arg(args[0])?, text_arg(args[1])?)?),
+        "truncate" => match args[1] {
+            .Missing | .Nil => text_val(""),
+            .Text(value) => text_val(truncated(value, int_arg(args[0])?)),
+            _ => fail bb.stop("invalid value; expected string, got ${args[1].kind()}"),
+        },
+        "contains" => .Bool { value: text_arg(args[1])?.contains(text_arg(args[0])?) },
+        "hasPrefix" => .Bool { value: text_arg(args[1])?.starts_with(text_arg(args[0])?) },
+        "hasSuffix" => .Bool { value: text_arg(args[1])?.ends_with(text_arg(args[0])?) },
+        "replace" => {
+            let old = text_arg(args[0])?
+            let text = text_arg(args[2])?
+            text_val(if old.is_empty() { text } else { text.replace(old, text_arg(args[1])?) })
+        },
+        "regexMatch" => {
+            let pattern = bb.text.pattern(text_arg(args[0])?)?
+            .Bool { value: regex.is_match(pattern, text_arg(args[1])?) }
+        },
+        _ => fail bb.stop("not a function"),
+    }
+}
+
+priv fn text_arg(v: Val) -> str fails { bb.Stop } {
+    match v {
+        .Text(value) => value.clone(),
+        _ => fail bb.stop("wrong type for value; expected string; got ${v.kind()}"),
+    }
+}
+
+priv fn int_arg(v: Val) -> i64 fails { bb.Stop } {
+    match v {
+        .Int(value) => value,
+        .Float(value) => {
+            if value != value.to_i64().to_f64() { fail bb.stop("wrong type for value; expected int; got float64") }
+            value.to_i64()
+        },
+        _ => fail bb.stop("wrong type for value; expected int; got ${v.kind()}"),
+    }
+}
+
+priv fn list_arg(v: Val) -> Vec<Val> fails { bb.Stop } {
+    match v {
+        .List(items) => items.clone(),
+        _ => fail bb.stop("wrong type for value; expected []interface {}; got ${v.kind()}"),
+    }
+}
+
+/// Both as numbers. Go refuses to compare a whole number with one from JSON; this doesn't.
+priv fn as_number(v: Val) -> Option<f64> {
+    match v {
+        .Int(value) => .Some(value.to_f64()),
+        .Float(value) => .Some(value),
+        _ => .None,
+    }
+}
+
+priv fn is_equal(a: Val, b: Val) -> bool fails { bb.Stop } {
+    if as_number(a) is .Some(x) && as_number(b) is .Some(y) { return x == y }
+    match (a, b) {
+        (.Text(x), .Text(y)) => x == y,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Missing | .Nil, .Missing | .Nil) => true,
+        (.Missing | .Nil, _) => false,
+        (_, .Missing | .Nil) => false,
+        (.List(_) | .Map(_), _) => fail bb.stop("non-comparable type ${a.shown()}: ${a.kind()}"),
+        _ => fail bb.stop("incompatible types for comparison"),
+    }
+}
+
+priv fn is_less(a: Val, b: Val) -> bool fails { bb.Stop } {
+    if as_number(a) is .Some(x) && as_number(b) is .Some(y) { return x < y }
+    match (a, b) {
+        (.Text(x), .Text(y)) => std.text.cmp(x, y) is .Less,
+        (.Text(_), _) => fail bb.stop("incompatible types for comparison"),
+        _ => fail bb.stop("invalid type for comparison"),
+    }
+}
+
+priv fn index(args: Vec<Val>) -> Val fails { bb.Stop } {
+    let here = args[0].clone()
+    for key in args.slice(1, args.len()) {
+        here = match here {
+            .Map(_) => here.member(text_arg(key)?) ?? .Missing,
+            .List(items) => {
+                let at = int_arg(key)?
+                if at < 0 || at.to_u64() >= items.len() { fail bb.stop("index out of range: $at") }
+                items[at.to_u64()].clone()
+            },
+            .Text(value) => {
+                let at = int_arg(key)?
+                if at < 0 || at.to_u64() >= value.len() { fail bb.stop("index out of range: $at") }
+                .Int { value: value.byte(at.to_u64()).to_i64() }
+            },
+            .Missing | .Nil => fail bb.stop("index of untyped nil"),
+            _ => fail bb.stop("can't index item of type ${here.kind()}"),
+        }
+    }
+    here
+}
+
+priv fn slice(args: Vec<Val>) -> Val fails { bb.Stop } {
+    if args.len() > 3 { fail bb.stop("too many slice indexes: ${args.len() - 1}") }
+    let size = match args[0] {
+        .Text(value) => value.len(),
+        .List(items) => items.len(),
+        _ => fail bb.stop("can't slice item of type ${args[0].kind()}"),
+    }
+    let from: i64 = if args.len() > 1 { int_arg(args[1])? } else { 0 }
+    let to: i64 = if args.len() > 2 { int_arg(args[2])? } else { size.to_i64() }
+    for at in [from, to] {
+        if at < 0 || at.to_u64() > size { fail bb.stop("index out of range: $at") }
+    }
+    if from > to { fail bb.stop("invalid slice index: $from > $to") }
+    match args[0] {
+        .Text(value) => text_val(std.text.from_utf8_lossy(std.bytes.of_str(value).slice(from.to_u64(), to.to_u64()).view_of())),
+        .List(items) => .List { items: items.slice(from.to_u64(), to.to_u64()) },
+        _ => .Nil,
+    }
+}
+
+/// `print` puts a space between two values when neither is text, and `println` always.
+priv fn joined(args: Vec<Val>, always: bool) -> str {
+    let out = ""
+    for i in 0..args.len() {
+        if i > 0 && (always || !(args[i] is .Text(_)) && !(args[i - 1] is .Text(_))) { out.push(" ") }
+        out.push(args[i].shown())
+    }
+    out
+}
+
+priv fn only_text(args: Vec<Val>) -> str { joined(args, false) }
+
+priv fn js_escaped(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        match c {
+            '\\' => out.push("\\\\"),
+            '\'' => out.push("\\'"),
+            '"' => out.push("\\\""),
+            '<' | '>' | '&' | '=' => out.push("\\u00${bb.text.hex(c.to_u64(), 2).upper()}"),
+            _ => if c < 32 { out.push("\\u${bb.text.hex(c.to_u64(), 4).upper()}") } else { out.push(std.text.from_scalar(c)) },
+        }
+    }
+    out
+}
+
+priv fn query_escaped(text: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(text) {
+        if is_word(b) && b < 128 || b is '-' | '.' | '~' { out.push(std.text.from_scalar(b.to_u32())) } else if b == ' ' { out.push("+") } else { out.push("%${bb.text.hex(b.to_u64(), 2).upper()}") }
+    }
+    out
+}
+
+/// `text` in a style such as `red+b` or `white+h:blue`, written as the mgutz/ansi package writes it.
+priv fn painted(style: str, text: str) -> str {
+    if style.is_empty() { return text.clone() }
+    if style == "off" { return "$text\u{1b}[0m" }
+    if style == "reset" { return "\u{1b}[0m$text\u{1b}[0m" }
+    let sides = style.split(":")
+    let front = sides[0].split("+")
+    let codes: Vec<str> = ["0"]
+    let marks = if front.len() > 1 { front[1].clone() } else { "" }
+    for (mark, code) in [("b", "1"), ("d", "2"), ("B", "5"), ("u", "4"), ("i", "7"), ("s", "9")] {
+        if marks.contains(mark) { codes.push(code.clone()) }
+    }
+    codes.push(color_code(front[0], if marks.contains("h") { 90 } else { 30 }, "38"))
+    if sides.len() > 1 {
+        let back = sides[1].split("+")
+        if !back[0].is_empty() { codes.push(color_code(back[0], if back.len() > 1 && back[1].contains("h") { 100 } else { 40 }, "48")) }
+    }
+    "\u{1b}[${std.text.join(codes, ";")}m$text\u{1b}[0m"
+}
+
+priv fn color_code(name: str, base: u64, numbered: str) -> str {
+    if (try std.num.parse_i64(name)).ok() is .Some(n) { return "$numbered;5;$n" }
+    let names = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+    for i in 0..names.len() {
+        if names[i] == name { return "${base + i}" }
+    }
+    "${if name == "default" { base + 9 } else { base }}"
+}
+
+/// The width of `text`'s widest line, which is what Go's packages measure.
+priv fn widest_line(text: str) -> u64 {
+    let most: u64 = 0
+    for line in text.split("\n") { most = std.num.max(most, line.str_width()) }
+    most
+}
+
+priv fn truncated(text: str, most: i64) -> str {
+    let width = std.num.max(most, 0).to_u64()
+    if widest_line(text) <= width { return text.clone() }
+    let tail = if width >= 5 { "..." } else { "" }
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.text.next_grapheme(text, at)
+        let piece = text[at..end].clone()
+        if out.str_width() + piece.str_width() + tail.len() > width { break }
+        out.push(piece)
+        at = end
+    }
+    out.push(tail)
+    if widest_line(out) < width { out.push(" ") }
+    out
+}
+
+priv fn time_ago(text: str, now: std.time.Timestamp) -> str fails { bb.Stop } {
+    let at = std.time.parse_rfc3339(text) catch { _ => fail bb.stop("cannot parse ${bb.text.quoted(text)} as a time") }
+    let seconds = (now.ns - at.ns) / 1000000000
+    if seconds < 60 { return "just now" }
+    let (count, unit) = if seconds < 3600 { (seconds / 60, "minute") } else if seconds < 86400 { (seconds / 3600, "hour") } else if seconds < 30 * 86400 {
+        (seconds / 86400, "day")
+    } else if seconds < 365 * 86400 { (seconds / 86400 / 30, "month") } else { (seconds / 86400 / 365, "year") }
+    "${bb.text.plural(count.to_u64(), unit)} ago"
+}
+
+/// Prints the table and empties it. Its columns get their widths the way gh shares out the terminal.
+priv fn print_rows(mut r: Run) {
+    let rows = r.rows.clone()
+    r.rows = []
+    if rows.is_empty() { return }
+    let count = rows[0].len()
+    for row in rows { count = std.num.max(count, row.len()) }
+    if count == 0 { return }
+    let longest: Vec<i64> = [0 for _ in 0..count]
+    for row in rows {
+        for i in 0..row.len() { longest[i] = std.num.max(longest[i], widest_line(row[i]).to_i64()) }
+    }
+    let widths = share_out(longest, r.place.width.to_i64())
+    for row in rows {
+        for i in 0..row.len() {
+            if i > 0 { r.out.push("  ") }
+            let (first, more) = bb.text.cut(row[i].replace("\r", "\n"), "\n")
+            let cell = truncated(if more.is_some() { "$first..." } else { first }, widths[i])
+            r.out.push(cell)
+            let used = cell.str_width().to_i64()
+            if i + 1 < rows[0].len() && used < widths[i] { r.out.push(std.text.repeat(" ", (widths[i] - used).to_u64())) }
+        }
+        if !row.is_empty() { r.out.push("\n") }
+    }
+}
+
+priv fn share_out(longest: Vec<i64>, total: i64) -> Vec<i64> {
+    let count = longest.len()
+    let widths: Vec<i64> = [0 for _ in 0..count]
+    // First the columns that fit in an equal share, then the others share what is left.
+    for is_last in [false, true] {
+        let left = room(widths, total)
+        let open = [w for w in widths if w == 0].len().to_i64()
+        if open == 0 || !is_last && left <= 0 { continue }
+        let each = left / open
+        for i in 0..count {
+            if widths[i] != 0 { continue }
+            if longest[i] < each { widths[i] = longest[i] } else if is_last && each > 0 { widths[i] = each }
+        }
+    }
+    let left = room(widths, total)
+    for i in 0..count {
+        if left <= 0 { break }
+        let more = std.num.min(longest[i] - widths[i], left)
+        widths[i] += more
+        left -= more
+    }
+    widths
+}
+
+priv fn room(widths: Vec<i64>, total: i64) -> i64 {
+    let left = total - 2 * (widths.len().to_i64() - 1)
+    for w in widths { left -= w }
+    left
+}

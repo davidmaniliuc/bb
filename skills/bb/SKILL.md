@@ -132,7 +132,7 @@ bb board item-list 7 --format json
 
 - `closed` includes declined and superseded pull requests. A declined one can't be reopened.
 - Pull requests have reviewers but no labels, assignees, milestones or projects.
-- No `--template` yet; use `--json` with `--jq`.
+- `--template` takes the same Go templates as gh's, after `--json`; `bb help formatting` lists their functions.
 - A release is a tag with a message, and its files are repository downloads named `TAG__NAME`. There are no drafts or pre-releases, and `bb release delete` needs `--cleanup-tag`.
 - Some commands have Bitbucket's or Jira's name, and gh's is an alias: `snippet` (`gist`), `workspace` (`org`), `pipeline` (`run`), `branch-restriction` (`ruleset`), `board` (`project`).
   `bb workflow` is what `bitbucket-pipelines.yml` defines, and `bb pipeline` what ran.

@@ -84,6 +84,39 @@ priv fn read_repo_conditions(call: bb.cli.Call) -> Vec<str> fails { bb.Stop } {
             for condition in bitbucket_dates(field, text)? { out.push(condition.clone()) }
         }
     }
+    if call.text("size") is .Some(text) {
+        for condition in size_range(text)? { out.push(condition.clone()) }
+    }
+    out
+}
+
+/// gh's sizes, in kilobytes, as conditions on Bitbucket's, in bytes: `100`, `>=100`, `<100` or `10..100`.
+priv fn size_range(text: str) -> Vec<str> fails { bb.Stop } {
+    let (from, to) = bb.text.cut(text, "..")
+    // The first kilobyte that counts, and the first that doesn't anymore.
+    let (least, most): (Option<str>, Option<str>) = (.None, .None)
+    let (after_least, after_most): (u64, u64) = (0, 1)
+    if to is .Some(end) {
+        if from != "*" { least = .Some(from) }
+        if end != "*" { most = .Some(end.clone()) }
+    } else if text.starts_with(">=") { least = .Some(text[2..].clone()) } else if text.starts_with("<=") { most = .Some(text[2..].clone()) } else if text.starts_with(">") {
+        least = .Some(text[1..].clone())
+        after_least = 1
+    } else if text.starts_with("<") {
+        most = .Some(text[1..].clone())
+        after_most = 0
+    } else {
+        least = .Some(text.clone())
+        most = .Some(text.clone())
+    }
+    let out: Vec<str> = []
+    for (bound, op, more) in [(least, ">=", after_least), (most, "<", after_most)] {
+        if bound is .Some(digits) {
+            let n = std.num.parse_u64(digits) catch { _ => fail bb.misuse("invalid size ${bb.text.quoted(text)}; write kilobytes such as 100, \">=100\" or 10..100") }
+            if n > 1000000000000 { fail bb.misuse("invalid size ${bb.text.quoted(text)}: it is too large") }
+            out.push("size $op ${(n + more) * 1024}")
+        }
+    }
     out
 }
 

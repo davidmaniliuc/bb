@@ -1,0 +1,42 @@
+namespace bb.commands.talk
+
+/// What a person typed for a pull request or an issue that then wasn't created.
+pub struct Typed {
+    title: str
+    body: str
+}
+
+/// The flags that say the same as `Typed`, or that only matter while asking.
+priv const OWN_FLAGS: Vec<str> = ["title", "body", "body-file", "editor", "recover", "template"]
+
+/// Reads the file of `--recover`, and adds the flags of the run that failed to `call`.
+pub fn recover(mut call: bb.cli.Call) -> Option<Typed> needs { bb.System } fails { bb.Stop } {
+    let path = call.text("recover") ?? return .None
+    if !bb.platform.can_prompt() { fail bb.misuse("`--recover` only supported when running interactively") }
+    let saved = std.json.decode<std.json.Value>(bb.platform.read_text_file(path)?) catch { _ => fail bb.stop("$path isn't what a failed run of create saved") }
+    let given = [f.name.clone() for f in call.flags]
+    for flag in bb.json.list_at(saved, "flags") {
+        let name = bb.json.text_at(flag, "name")
+        if !given.contains(name) { call.flags.push(bb.cli.Given { name, value: bb.json.text_at(flag, "value") }) }
+    }
+    .Some(Typed { title: bb.json.text_at(saved, "title"), body: bb.json.text_at(saved, "body") })
+}
+
+/// Saves what was typed, and says how to go on from there. `kind` is `pr` or `issue`.
+pub fn save_typed(kind: str, call: bb.cli.Call, title: str, body: str) needs { bb.System } {
+    let flags = [bb.json.object([("name", bb.json.string(f.name)), ("value", bb.json.string(f.value))]) for f in call.flags if !OWN_FLAGS.contains(f.name)]
+    let text = std.json.encode<std.json.Value>(bb.json.object([("title", bb.json.string(title)), ("body", bb.json.string(body)), ("flags", bb.json.array(flags))]))
+    let path = try {
+        let folder = std.r#test.TempDir.with_prefix("bb-$kind") catch { e => fail bb.io_stop(e) }
+        let path = std.path.join(std.r#test.TempDir.keep(move folder), "input.json")
+        std.sys.write_text(path, text) catch { e => fail bb.io_stop(e) }
+        path
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("\nfailed to save input to file: ${e.message}\nwould have saved:\n$text")
+            return
+        },
+    }
+    std.sys.Stdio.eprintln("")
+    bb.platform.failed("operation failed. To restore: bb $kind create --recover $path\n")
+}

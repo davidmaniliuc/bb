@@ -16,10 +16,17 @@ pub fn print_jq(json: str, filter: str) needs { std.sys.Env, std.sys.Stdio, std.
     if code != 0 { fail bb.silent(1) }
 }
 
+/// Prints what the Go template `text` makes of `value`, as gh does.
+pub fn print_template(value: std.json.Value, text: str) needs { bb.System } fails { bb.Stop } {
+    let place = bb.template.Place { now: std.sys.Clock.wall(), width: bb.platform.terminal_width(), colored: bb.platform.color_on(1) }
+    bb.platform.print(bb.template.parse(text)?.apply(value, place)?)?
+}
+
 /// The exporter flags of a command: which JSON fields were asked for, if any, sorted as gh prints them.
 pub fn json_wanted(command: bb.cli.Command, call: bb.cli.Call) -> Option<Vec<str>> fails { bb.Stop } {
     if !call.given("json") {
         if call.given("jq") { fail bb.stop("cannot use `--jq` without specifying `--json`") }
+        if call.given("template") { fail bb.stop("cannot use `--template` without specifying `--json`") }
         return .None
     }
     if call.given("web") { fail bb.stop("cannot use `--web` with `--json`") }
@@ -37,11 +44,13 @@ pub fn json_wanted(command: bb.cli.Command, call: bb.cli.Call) -> Option<Vec<str
     .Some(once)
 }
 
-/// Prints `value` as `--json` output, through `--jq` when it was given.
-pub fn print_json(value: std.json.Value, call: bb.cli.Call) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+/// Prints `value` as `--json` output, through `--jq` or `--template` when one was given.
+pub fn print_json(value: std.json.Value, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let text = std.json.encode<std.json.Value>(value)
     if call.text("jq") is .Some(filter) {
         print_jq(text, filter)?
+    } else if call.text("template") is .Some(template) && !template.is_empty() {
+        print_template(value, template)?
     } else if bb.platform.color_on(1) {
         print_jq(text, ".")?
     } else {

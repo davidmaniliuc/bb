@@ -1,0 +1,474 @@
+/// Go's text/template with the functions gh adds, for `--template`. This file reads a template
+/// into nodes; `run.blood` applies them to JSON.
+namespace bb.template
+
+priv enum Token {
+    Space
+    Name { text: str }
+    Field { name: str }
+    Dot
+    Var { name: str }
+    Text { value: str }
+    Int { value: i64 }
+    Float { value: f64 }
+    /// `|`, `(`, `)`, `,`, `=` or `:=`.
+    Mark { text: str }
+}
+
+/// A template cut at its `{{ }}`.
+priv enum Item {
+    Text { value: str }
+    Action { tokens: Vec<Token> }
+}
+
+/// One value of a command, and the fields read from it.
+priv enum Operand {
+    Dot { fields: Vec<str> }
+    Var { name: str, fields: Vec<str> }
+    Call { name: str }
+    Const { value: Val }
+    Nil
+    Sub { pipe: Pipe, fields: Vec<str> }
+}
+
+/// Commands joined by `|`, whose last value goes to `vars`.
+priv struct Pipe {
+    vars: Vec<str> = []
+    is_assignment: bool = false
+    commands: Vec<Vec<Operand>> = []
+}
+
+priv enum Node {
+    Text { value: str }
+    Print { pipe: Pipe }
+    If { pipe: Pipe, yes: Vec<Node>, no: Vec<Node> }
+    With { pipe: Pipe, yes: Vec<Node>, no: Vec<Node> }
+    Range { pipe: Pipe, body: Vec<Node>, empty: Vec<Node> }
+    Break
+    Continue
+    Use { name: str, pipe: Pipe }
+}
+
+/// A template that was read, with those it defines by name.
+pub struct Template {
+    body: Vec<Node>
+    named: Vec<(str, Vec<Node>)>
+}
+
+priv fn refused(why: str) -> bb.Stop { bb.stop("template: $why") }
+
+priv fn is_space(b: u8) -> bool { b is 32 | 9 | 10 | 13 }
+
+priv fn is_word(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b >= 128 }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn at_byte(text: str, at: u64) -> u8 { if at < text.len() { text.byte(at) } else { 0 } }
+
+priv fn trimmed(text: str, start: bool, end: bool) -> str {
+    let (from, to) = (0u64, text.len())
+    if start { while from < to && is_space(text.byte(from)) { from += 1 } }
+    if end { while to > from && is_space(text.byte(to - 1)) { to -= 1 } }
+    text[from..to].clone()
+}
+
+priv fn cut_items(source: str) -> Vec<Item> fails { bb.Stop } {
+    let out: Vec<Item> = []
+    let at: u64 = 0
+    let trims_next = false
+    while true {
+        let open = (try source.find_from("{{", at)).ok()
+        let end = open ?? source.len()
+        // `{{- ` takes the white space before it.
+        let trims = open.is_some() && at_byte(source, end + 2) == '-' && is_space(at_byte(source, end + 3))
+        let text = trimmed(source[at..end].clone(), trims_next, trims)
+        if !text.is_empty() { out.push(.Text { value: text }) }
+        if open.is_none() { break }
+        at = end + if trims { 4 } else { 2 }
+        trims_next = false
+        if source[at..].starts_with("/*") {
+            let close = source.find_from("*/", at) catch { _ => fail refused("unclosed comment") }
+            at = close + 2
+            while is_space(at_byte(source, at)) { at += 1 }
+            if source[at..].starts_with("-}}") {
+                trims_next = true
+                at += 1
+            }
+            if !source[at..].starts_with("}}") { fail refused("comment ends before closing delimiter") }
+            at += 2
+            continue
+        }
+        let tokens: Vec<Token> = []
+        while !source[at..].starts_with("}}") {
+            if at >= source.len() { fail refused("unclosed action") }
+            if is_space(source.byte(at)) {
+                while is_space(at_byte(source, at)) { at += 1 }
+                if source[at..].starts_with("-}}") {
+                    trims_next = true
+                    at += 1
+                    break
+                }
+                tokens.push(.Space)
+            } else {
+                let (token, next) = read_token(source, at)?
+                tokens.push(token)
+                at = next
+            }
+        }
+        at += 2
+        out.push(.Action { tokens })
+    }
+    out
+}
+
+/// The token at `at`, and where the next one starts.
+priv fn read_token(source: str, at: u64) -> (Token, u64) fails { bb.Stop } {
+    let b = source.byte(at)
+    let after = at_byte(source, at + 1)
+    let end = at + 1
+    if b == '"' {
+        while end < source.len() && source.byte(end) != '"' && source.byte(end) != '\n' { end += if source.byte(end) == '\\' { 2 } else { 1 } }
+        if at_byte(source, end) != '"' { fail refused("unterminated quoted string") }
+        return (.Text { value: unquoted(source[at + 1..end])? }, end + 1)
+    }
+    if b == '`' {
+        let close = source.find_from("`", end) catch { _ => fail refused("unterminated raw quoted string") }
+        return (.Text { value: source[end..close].clone() }, close + 1)
+    }
+    if b == '\'' {
+        while end < source.len() && source.byte(end) != '\'' { end += if source.byte(end) == '\\' { 2 } else { 1 } }
+        if end >= source.len() { fail refused("unterminated character constant") }
+        let text = unquoted(source[at + 1..end])?
+        if text.is_empty() { fail refused("malformed character constant") }
+        return (.Int { value: std.text.decode_char(text, 0).c.to_i64() }, end + 1)
+    }
+    if is_digit(b) || b is '+' | '-' && (is_digit(after) || after == '.') || b == '.' && is_digit(after) {
+        while is_word(at_byte(source, end)) || at_byte(source, end) == '.' || at_byte(source, end) is '+' | '-' && source.byte(end - 1) is 'e' | 'E' { end += 1 }
+        return (read_number(source[at..end])?, end)
+    }
+    if b == '.' {
+        while is_word(at_byte(source, end)) { end += 1 }
+        return (if end == at + 1 { Token.Dot } else { Token.Field { name: source[at + 1..end].clone() } }, end)
+    }
+    if b == '$' {
+        while is_word(at_byte(source, end)) { end += 1 }
+        return (.Var { name: source[at..end].clone() }, end)
+    }
+    if b == ':' && after == '=' { return (.Mark { text: ":=" }, at + 2) }
+    if b is '|' | '(' | ')' | ',' | '=' { return (.Mark { text: source[at..end].clone() }, end) }
+    if is_word(b) {
+        while is_word(at_byte(source, end)) { end += 1 }
+        return (.Name { text: source[at..end].clone() }, end)
+    }
+    fail refused("unexpected ${bb.text.quoted(source[at..end].clone())} in command")
+}
+
+priv fn read_number(text: str) -> Token fails { bb.Stop } {
+    let plain = text.replace("_", "")
+    let is_negative = plain.starts_with("-")
+    let digits = if is_negative || plain.starts_with("+") { plain[1..].clone() } else { plain.clone() }
+    let lower = digits.lower()
+    for (start, radix) in [("0x", 16u8), ("0b", 2), ("0o", 8)] {
+        if lower.starts_with(start) {
+            let n = std.num.parse_i64_radix(lower[2..], radix) catch { _ => fail refused("bad number syntax: ${bb.text.quoted(text)}") }
+            return .Int { value: if is_negative { -n } else { n } }
+        }
+    }
+    if (try std.num.parse_i64(digits)).ok() is .Some(n) { return .Int { value: if is_negative { -n } else { n } } }
+    let f = std.num.parse_f64(digits) catch { _ => fail refused("bad number syntax: ${bb.text.quoted(text)}") }
+    .Float { value: if is_negative { -f } else { f } }
+}
+
+/// The inside of a Go string, with its escapes read.
+priv fn unquoted(text: str) -> str fails { bb.Stop } {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        at += 1
+        if b != '\\' {
+            out.push_byte(b)
+            continue
+        }
+        let kind = at_byte(text, at)
+        at += 1
+        let size: u64 = match kind { 'x' => 2, 'u' => 4, 'U' => 8, _ => 0 }
+        if size > 0 {
+            if at + size > text.len() { fail refused("invalid syntax in a string") }
+            let code = std.num.parse_i64_radix(text[at..at + size], 16) catch { _ => fail refused("invalid syntax in a string") }
+            if kind == 'x' { out.push_byte(code.to_u8()) } else { out.push_str(std.text.from_scalar(code.to_u32())) }
+            at += size
+            continue
+        }
+        if kind >= '0' && kind <= '7' {
+            if at + 2 > text.len() { fail refused("invalid syntax in a string") }
+            let code = std.num.parse_i64_radix(text[at - 1..at + 2], 8) catch { _ => fail refused("invalid syntax in a string") }
+            out.push_byte(code.to_u8())
+            at += 2
+            continue
+        }
+        out.push_byte(match kind {
+            'n' => 10,
+            't' => 9,
+            'r' => 13,
+            'a' => 7,
+            'b' => 8,
+            'f' => 12,
+            'v' => 11,
+            '\\' | '"' | '\'' => kind,
+            _ => fail refused("invalid syntax in a string"),
+        })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What ended a list of nodes. `Else` has the words after it, as in `{{else if .x}}`.
+priv enum Ending {
+    Source
+    End
+    Else { rest: Vec<Token> }
+}
+
+priv struct Reader {
+    items: Vec<Item>
+    at: u64 = 0
+    named: Vec<(str, Vec<Node>)> = []
+    /// How many `range`s are around the current place.
+    loops: u64 = 0
+}
+
+pub fn parse(source: str) -> Template fails { bb.Stop } {
+    let r = Reader { items: cut_items(source)? }
+    let (body, ending) = read_list(mut r)?
+    match ending {
+        .Source => {},
+        .End => fail refused("unexpected {{end}}"),
+        .Else(_) => fail refused("unexpected {{else}}"),
+    }
+    Template { body, named: r.named.clone() }
+}
+
+/// `tokens` as its first word and the rest, without the space around them.
+priv fn first_word(tokens: Vec<Token>) -> (str, Vec<Token>) {
+    let start: u64 = if !tokens.is_empty() && tokens[0] is .Space { 1 } else { 0 }
+    if start >= tokens.len() { return ("", []) }
+    match tokens[start] {
+        .Name(text) => (text.clone(), tokens.slice(start + 1, tokens.len())),
+        _ => ("", tokens.slice(start, tokens.len())),
+    }
+}
+
+priv fn is_blank(tokens: Vec<Token>) -> bool { !tokens.any({ t => !(t is .Space) }) }
+
+priv fn read_list(mut r: Reader) -> (Vec<Node>, Ending) fails { bb.Stop } {
+    let out: Vec<Node> = []
+    while r.at < r.items.len() {
+        let item = r.items[r.at].clone()
+        r.at += 1
+        let tokens = match item {
+            .Text(value) => {
+                out.push(.Text { value: value.clone() })
+                continue
+            },
+            .Action(tokens) => tokens.clone(),
+        }
+        let (word, rest) = first_word(tokens)
+        match word {
+            "end" => {
+                if !is_blank(rest) { fail refused("unexpected words in end") }
+                return (out, .End)
+            },
+            "else" => return (out, .Else { rest }),
+            "if" | "with" | "range" => out.push(read_branch(mut r, word, rest)?),
+            "break" | "continue" => {
+                if r.loops == 0 { fail refused("{{$word}} outside {{range}}") }
+                out.push(if word == "break" { Node.Break } else { Node.Continue })
+            },
+            "define" | "block" | "template" => {
+                let (name, after) = read_name(rest, word)?
+                if word == "define" {
+                    if !is_blank(after) { fail refused("unexpected words in define clause") }
+                } else {
+                    let pipe = if word == "template" && is_blank(after) { Pipe {} } else { read_whole_pipe(after, word)? }
+                    out.push(.Use { name: name.clone(), pipe })
+                }
+                if word != "template" {
+                    let (body, ending) = read_list(mut r)?
+                    if !(ending is .End) { fail refused("unexpected end of the template in $word clause") }
+                    r.named.push((name, body))
+                }
+            },
+            _ => out.push(.Print { pipe: read_whole_pipe(tokens, "command")? }),
+        }
+    }
+    (out, .Source)
+}
+
+/// The name in quotes that `define`, `block` and `template` start with.
+priv fn read_name(tokens: Vec<Token>, word: str) -> (str, Vec<Token>) fails { bb.Stop } {
+    let start: u64 = if !tokens.is_empty() && tokens[0] is .Space { 1 } else { 0 }
+    if start < tokens.len() && tokens[start] is .Text(name) { return (name.clone(), tokens.slice(start + 1, tokens.len())) }
+    fail refused("$word needs a name in quotes")
+}
+
+priv fn read_branch(mut r: Reader, word: str, tokens: Vec<Token>) -> Node fails { bb.Stop } {
+    let pipe = read_whole_pipe(tokens, word)?
+    if word == "range" { r.loops += 1 }
+    let (yes, ending) = read_list(mut r)?
+    if word == "range" { r.loops -= 1 }
+    let no: Vec<Node> = match ending {
+        .Source => fail refused("unexpected EOF: {{$word}} has no {{end}}"),
+        .End => [],
+        .Else(rest) => {
+            let (next, after) = first_word(rest)
+            if next == word && word != "range" {
+                [read_branch(mut r, word, after)?]
+            } else {
+                if !is_blank(rest) { fail refused("unexpected words in else") }
+                let (list, last) = read_list(mut r)?
+                if !(last is .End) { fail refused("expected end; found {{else}} or the end of the template") }
+                list
+            }
+        },
+    }
+    match word {
+        "if" => .If { pipe, yes, no },
+        "with" => .With { pipe, yes, no },
+        _ => .Range { pipe, body: yes, empty: no },
+    }
+}
+
+priv struct Words {
+    tokens: Vec<Token>
+    at: u64 = 0
+}
+
+priv fn Words.skip(mut w: Words) {
+    while w.at < w.tokens.len() && w.tokens[w.at] is .Space { w.at += 1 }
+}
+
+priv fn Words.is_mark(w: Words, text: str) -> bool {
+    if w.at >= w.tokens.len() { return false }
+    match w.tokens[w.at] {
+        .Mark(found) => found == text,
+        _ => false,
+    }
+}
+
+priv fn read_whole_pipe(tokens: Vec<Token>, context: str) -> Pipe fails { bb.Stop } {
+    let w = Words { tokens: tokens.clone() }
+    let pipe = read_vars(mut w, context)?
+    read_commands(mut w, mut pipe)?
+    if w.at < w.tokens.len() { fail refused("unexpected ${shown(w.tokens[w.at])} in $context") }
+    if pipe.commands.is_empty() { fail refused("missing value for $context") }
+    pipe
+}
+
+priv fn shown(token: Token) -> str {
+    match token {
+        .Space => "space",
+        .Name(text) => "<$text>",
+        .Field(name) => "<.$name>",
+        .Dot => "<.>",
+        .Var(name) => "<$name>",
+        .Text(value) => bb.text.quoted(value),
+        .Int(value) => "\"$value\"",
+        .Float(value) => "\"$value\"",
+        .Mark(text) => bb.text.quoted(text),
+    }
+}
+
+/// `$x :=`, `$x =`, or in a range `$i, $x :=`. Anything else is left where it is.
+priv fn read_vars(mut w: Words, context: str) -> Pipe fails { bb.Stop } {
+    let pipe = Pipe {}
+    let start = w.at
+    while true {
+        w.skip()
+        if w.at >= w.tokens.len() { break }
+        let name = if w.tokens[w.at] is .Var(name) { name.clone() } else { break }
+        w.at += 1
+        w.skip()
+        pipe.vars.push(name)
+        if w.is_mark(":=") || w.is_mark("=") {
+            pipe.is_assignment = w.is_mark("=")
+            if pipe.vars.len() > 1 && context != "range" || pipe.vars.len() > 2 { fail refused("too many declarations in $context") }
+            w.at += 1
+            return pipe
+        }
+        if !w.is_mark(",") { break }
+        w.at += 1
+    }
+    w.at = start
+    Pipe {}
+}
+
+priv fn read_commands(mut w: Words, mut pipe: Pipe) fails { bb.Stop } {
+    while true {
+        let command: Vec<Operand> = []
+        while true {
+            w.skip()
+            if w.at >= w.tokens.len() || w.is_mark("|") || w.is_mark(")") { break }
+            command.push(read_operand(mut w)?)
+            if w.at < w.tokens.len() && !(w.tokens[w.at] is .Space) && !w.is_mark("|") && !w.is_mark(")") {
+                fail refused("unexpected ${shown(w.tokens[w.at])} in operand")
+            }
+        }
+        if command.is_empty() {
+            if pipe.commands.is_empty() && !w.is_mark("|") { return }
+            fail refused("missing value for command")
+        }
+        if command[0] is .Nil { fail refused("nil is not a command") }
+        if !(command[0] is .Call(_)) {
+            if !pipe.commands.is_empty() && command[0] is .Const(_) | .Dot(_) | .Nil { fail refused("non executable command in pipeline stage ${pipe.commands.len() + 1}") }
+            if command.len() > 1 { fail refused("can't give an argument to something that isn't a function") }
+        }
+        pipe.commands.push(command)
+        if !w.is_mark("|") { return }
+        w.at += 1
+    }
+}
+
+priv fn read_operand(mut w: Words) -> Operand fails { bb.Stop } {
+    let token = w.tokens[w.at].clone()
+    w.at += 1
+    match token {
+        .Dot => .Dot { fields: read_fields(mut w) },
+        .Field(name) => {
+            let fields: Vec<str> = [name.clone()]
+            for more in read_fields(mut w) { fields.push(more.clone()) }
+            .Dot { fields }
+        },
+        .Var(name) => .Var { name: name.clone(), fields: read_fields(mut w) },
+        .Text(value) => .Const { value: text_val(value) },
+        .Int(value) => .Const { value: .Int { value } },
+        .Float(value) => .Const { value: .Float { value } },
+        .Name(text) => match text {
+            "true" | "false" => .Const { value: .Bool { value: text == "true" } },
+            "nil" => .Nil,
+            _ => {
+                if !is_function(text) { fail refused("function ${bb.text.quoted(text)} not defined") }
+                .Call { name: text.clone() }
+            },
+        },
+        .Mark("(") => {
+            let pipe = Pipe {}
+            read_commands(mut w, mut pipe)?
+            if !w.is_mark(")") { fail refused("unclosed left paren") }
+            w.at += 1
+            if pipe.commands.is_empty() { fail refused("missing value for parenthesized pipeline") }
+            .Sub { pipe, fields: read_fields(mut w) }
+        },
+        _ => fail refused("unexpected ${shown(token)} in operand"),
+    }
+}
+
+/// The `.a.b` right after a value.
+priv fn read_fields(mut w: Words) -> Vec<str> {
+    let out: Vec<str> = []
+    while w.at < w.tokens.len() {
+        let name = if w.tokens[w.at] is .Field(name) { name.clone() } else { break }
+        out.push(name)
+        w.at += 1
+    }
+    out
+}

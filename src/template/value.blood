@@ -1,0 +1,139 @@
+namespace bb.template
+
+/// A value while a template runs. Numbers from JSON are floats, as in Go, and those written in the
+/// template or counted by it are integers: Go prints 1234567 as `1.234567e+06` only when it is a float.
+pub enum Val {
+    /// A key that isn't there. It prints as `<no value>`.
+    Missing
+    Nil
+    Bool { value: bool }
+    Int { value: i64 }
+    Float { value: f64 }
+    Text { value: str }
+    List { items: Vec<Val> }
+    /// Sorted by key, which is how Go walks it.
+    Map { members: Vec<(str, Val)> }
+}
+
+priv fn text_val(text: str) -> Val { .Text { value: text.clone() } }
+
+priv fn val_of(json: std.json.Value) -> Val {
+    match json {
+        .Null => .Nil,
+        .Bool(value) => .Bool { value },
+        .Number(number) => .Float { value: std.num.parse_f64(number.text) ?? 0.0 },
+        .Str(value) => text_val(value),
+        .List(items) => {
+            let out: Vec<Val> = []
+            for i in 0..items.len() { out.push(val_of(items[i])) }
+            .List { items: out }
+        },
+        .Object { keys, values } => {
+            let out: Vec<(str, Val)> = []
+            for i in 0..keys.len() { out.push((keys[i].clone(), val_of(values[i]))) }
+            out.sort_by({ a, b => std.text.cmp(a.0, b.0) })
+            .Map { members: out }
+        },
+    }
+}
+
+/// The type Go has for it, for messages.
+pub fn Val.kind(v: Val) -> str {
+    match v {
+        .Missing | .Nil => "nil",
+        .Bool(_) => "bool",
+        .Int(_) => "int",
+        .Float(_) => "float64",
+        .Text(_) => "string",
+        .List(_) => "[]interface {}",
+        .Map(_) => "map[string]interface {}",
+    }
+}
+
+pub fn Val.is_true(v: Val) -> bool {
+    match v {
+        .Missing | .Nil => false,
+        .Bool(value) => value,
+        .Int(value) => value != 0,
+        .Float(value) => value != 0.0,
+        .Text(value) => !value.is_empty(),
+        .List(items) => !items.is_empty(),
+        .Map(members) => !members.is_empty(),
+    }
+}
+
+pub fn Val.member(v: Val, name: str) -> Option<Val> {
+    if v is .Map(members) {
+        for member in members {
+            if member.0 == name { return .Some(member.1.clone()) }
+        }
+    }
+    .None
+}
+
+/// As Go prints it inside other text: `%v`.
+pub fn Val.shown(v: Val) -> str {
+    match v {
+        .Missing | .Nil => "<nil>",
+        .Bool(value) => "$value",
+        .Int(value) => "$value",
+        .Float(value) => short_float(value),
+        .Text(value) => value.clone(),
+        .List(items) => "[${std.text.join([item.shown() for item in items], " ")}]",
+        .Map(members) => "map[${std.text.join(["${m.0}:${m.1.shown()}" for m in members], " ")}]",
+    }
+}
+
+/// A single value as gh's functions print it: whole numbers in full, others with two decimals.
+pub fn Val.scalar(v: Val) -> str fails { bb.Stop } {
+    match v {
+        .Missing | .Nil => "",
+        .Bool(value) => "$value",
+        .Int(value) => "$value",
+        .Float(value) => fixed(value, if value.abs() >= 1000000000000000.0 || value == value.to_i64().to_f64() { 0 } else { 2 }),
+        .Text(value) => value.clone(),
+        _ => fail bb.stop("cannot convert type to string: ${v.shown()}"),
+    }
+}
+
+/// `value` with exactly `places` decimals.
+priv fn fixed(value: f64, places: u8) -> str {
+    let out = ""
+    std.text.push_f64_ties_even(mut out, value, std.num.min(places, 18))
+    out
+}
+
+/// The shortest digits that are this number, and where their point goes: 0.012 is `12` and -1.
+priv fn digits_of(value: f64) -> (str, i64) {
+    let text = "${value.abs()}".lower()
+    let (number, power) = bb.text.cut(text, "e")
+    let (whole, part) = bb.text.cut(number, ".")
+    let point = whole.len().to_i64() + (std.num.parse_i64((power ?? "0").replace("+", "")) ?? 0)
+    let digits = "$whole${part ?? ""}"
+    let start: u64 = 0
+    while start < digits.len() && digits.byte(start) == '0' {
+        start += 1
+        point -= 1
+    }
+    let end = digits.len()
+    while end > start && digits.byte(end - 1) == '0' { end -= 1 }
+    if start == end { return ("0", 1) }
+    (digits[start..end].clone(), point)
+}
+
+/// `%v` and `%g`: the shortest text, with an exponent for a million and more, or less than 0.0001.
+priv fn short_float(value: f64) -> str {
+    if value != value { return "NaN" }
+    let sign = if value < 0.0 { "-" } else { "" }
+    let (digits, point) = digits_of(value)
+    let power = point - 1
+    if power < -4 || power >= 6 {
+        let rest = if digits.len() > 1 { ".${digits[1..]}" } else { "" }
+        let size = std.num.max(power, -power)
+        return "$sign${digits[..1]}${rest}e${if power < 0 { "-" } else { "+" }}${if size < 10 { "0" } else { "" }}$size"
+    }
+    if point <= 0 { return "${sign}0.${std.text.repeat("0", (-point).to_u64())}$digits" }
+    let whole = point.to_u64()
+    if digits.len() <= whole { return "$sign$digits${std.text.repeat("0", whole - digits.len())}" }
+    "$sign${digits[..whole]}.${digits[whole..]}"
+}

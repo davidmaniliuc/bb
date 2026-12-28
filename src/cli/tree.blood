@@ -91,6 +91,7 @@ C	sprint list	ls	AVAILABLE COMMANDS	bb sprint list [flags]	List sprints
 F	s	state	string	Filter by state: {open|active|future|closed|all} (default "open")
 F	q	jq	expression	Filter JSON output using a jq expression
 F		json	fields	Output JSON with the specified fields
+F	t	template	string	Format JSON output using a Go template; see "bb help formatting"
 J	id,name,state,board,goal,startDate,endDate
 C	pr comment
 F		path	file	Comment on a line of this file in the diff
@@ -103,7 +104,7 @@ F		jql	query	Filter with a query in Jira's own language
 F		status	strings	Filter by status in the workflow, such as "In Review"
 J	status,priority,dueDate,sprint,team,components,links,attachments,transitions,customFields
 C	skill install	add	AVAILABLE COMMANDS	bb skill install [flags]	Teach your AI agents to use bb
-C	skill update		AVAILABLE COMMANDS	bb skill update	Update bb's skill where it is installed
+C	skill update		AVAILABLE COMMANDS	bb skill update [<skill>...] [flags]	Update bb's skill where it is installed
 C	update		ADDITIONAL COMMANDS	bb update	Update bb to the newest release"#
 
 /// Every command bb knows, with gh's names, aliases and flags.

@@ -486,10 +486,27 @@ class Api(Case):
         self.assertEqual(raw, bytes(range(256)))
         self.assertTrue(self.bb("api", "-i", "user").stdout.startswith("HTTP/1.0 200 OK\n"))
 
+    def test_templates_print_what_gh_prints(self):
+        recorded = json.loads((ROOT / "tests/templates.json").read_text(encoding="utf-8"))
+        self.server.answers["GET", "/user"] = recorded["data"]
+        for template, wanted in recorded["cases"]:
+            with self.subTest(template):
+                shown = self.bb("api", "user", "--template", template, code=int(wanted is None))
+                if wanted is not None:
+                    self.assertEqual(shown.stdout, wanted)
+        self.server.answers["GET", "/user"] = {"then": "2020-01-01T00:00:00Z", "later": "2200-01-01T00:00:00Z"}
+        self.assertRegex(self.bb("api", "user", "-t", "{{timeago .then}}, {{timeago .later}}").stdout, r"^\d+ years ago, just now$")
+
+    def test_escape_sequences_need_a_flag(self):
+        self.server.answers["GET", "/user"] = (200, b"a\x1b[2Jb", "text/plain")
+        self.assertIn("pass --allow-escape-sequences", self.bb("api", "user", code=1).stderr)
+        self.assertEqual(self.bb("api", "user", "--allow-escape-sequences").stdout, "a\x1b[2Jb")
+
     def test_flag_rules(self):
         self.assertIn("not supported for non-GET", self.bb("api", "x", "--paginate", "-X", "POST", code=1).stderr)
         self.assertIn("accepts 1 arg(s), received 0", self.bb("api", code=1).stderr)
-        self.assertIn("isn't available", self.bb("api", "user", "--template", "{{.}}", code=1).stderr)
+        self.assertIn("isn't available", self.bb("api", "user", "--preview", "x", code=1).stderr)
+        self.assertIn("without specifying `--json`", self.bb("pr", "list", "--template", "{{.}}", code=1).stderr)
 
 
 ANA = {"uuid": "{ana}", "nickname": "Ana", "display_name": "Ana Pop", "type": "user"}
@@ -691,6 +708,14 @@ class Pulls(Work):
         self.assertEqual(json.loads(self.bb("pr", "status", "--json", "number").stdout),
                          {"createdBy": [{"number": 12}], "currentBranch": {"number": 12}, "needsReview": [{"number": 12}]})
 
+    def test_diff_leaves_files_out(self):
+        parts = {name: f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n+x\n" for name in ("a.yml", "sub/b.yml", "gen/c/d.txt", "gen/e.txt")}
+        self.answers["GET", f"{PULLS}/12/diff"] = (200, "".join(parts.values()).encode(), "text/plain")
+        for patterns, left in ((["*.yml"], ["gen/c/d.txt", "gen/e.txt"]), (["gen/*"], ["a.yml", "sub/b.yml", "gen/c/d.txt"]),
+                               (["[ab].yml", "gen/?.txt"], ["gen/c/d.txt"]), (["[", "a.y"], list(parts))):
+            self.assertEqual(self.bb("pr", "diff", "12", *(w for p in patterns for w in ("-e", p))).stdout, "".join(parts[name] for name in left))
+        self.assertEqual(self.bb("pr", "diff", "12", "--name-only", "--exclude", "b.*").stdout, "a.txt\n")
+
     def test_create(self):
         self.answers["GET", PULLS] = {"values": []}
         self.answers["POST", PULLS] = (201, pull(13))
@@ -783,6 +808,20 @@ class Pulls(Work):
         seen = len(self.server.seen)
         self.talk([*asked, ("What's next?", f"{UP}\r")], "pr", "create", "-H", "feature", code=2)
         self.assertNotIn("POST", {s["method"] for s in self.server.seen[seen:]})
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_recover_what_was_typed(self):
+        self.answers["GET", PULLS] = {"values": []}
+        self.answers["POST", PULLS] = (500, {"error": {"message": "Out of order"}})
+        asked = [("Edit the description?", "\n"), ("What's next?", "\r")]
+        shown = self.talk([("Title", "Typed\n"), *asked], "pr", "create", "-H", "feature", "--close-source-branch", code=1)
+        saved = re.search(r"To restore: bb pr create --recover (\S+)", shown)[1]
+        self.addCleanup(shutil.rmtree, pathlib.Path(saved).parent)
+        self.assertIn("only supported when running interactively", self.bb("pr", "create", "--recover", saved, code=1).stderr)
+        self.answers["POST", PULLS] = (201, pull(13))
+        self.talk([("Title (Typed)", "\n"), *asked], "pr", "create", "--recover", saved)
+        self.assertEqual((self.body()["title"], self.body()["source"], self.body()["close_source_branch"]), ("Typed", {"branch": {"name": "feature"}}, True))
+        self.assertNotIn("To restore", self.talk([("Title", "T\n"), asked[0], ("What's next?", f"{UP}\r")], "pr", "create", "-H", "feature", code=2))
 
     def test_merge_deletes_the_local_branch(self):
         self.commit("Start", "main")
@@ -1458,6 +1497,22 @@ class Issues(Jira):
         self.answers["GET", branches] = {"values": [{"name": "fix/shop-12"}]}
         self.assertEqual(self.bb("issue", "develop", "12", "--list").stdout, "fix/shop-12\thttps://bitbucket.org/acme/shop/branch/fix/shop-12\n")
 
+    def test_develop_in_a_worktree(self):
+        for args, why in ((["--worktree", ""], "cannot be blank"), (["--worktree", "x"], "requires --checkout"), (["--list", "--worktree", "x"], "only one of")):
+            self.assertIn(why, self.bb("issue", "develop", "12", *args, code=1).stderr)
+        self.commit("Start", "main")
+        self.commit("Work", "SHOP-12-x")
+        bare = self.home / "bare"
+        self.git("clone", "-q", "--bare", ".", str(bare))
+        self.git("checkout", "-q", "main")
+        self.git("branch", "-D", "SHOP-12-x")
+        self.serve_over_ssh(bare)
+        self.answers["GET", f"{REPO}/refs/branches"] = {"values": [{"name": "SHOP-12-x"}]}
+        self.bb("issue", "develop", "12", "-n", "SHOP-12-x", "--checkout", "--worktree", "../wt")
+        self.assertEqual(subprocess.run(["git", "log", "-1", "--format=%s %D"], cwd=self.home / "wt", env=self.env, capture_output=True, text=True).stdout.strip(),
+                         "Work HEAD -> SHOP-12-x, origin/SHOP-12-x")
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+
     def test_status(self):
         self.assertIn("Relevant issues in SHOP\n\nIssues assigned to you\n  SHOP-12\tOPEN\t", self.bb("issue", "status").stdout)
 
@@ -1504,6 +1559,13 @@ class Issues(Jira):
         self.assertEqual(self.sent("POST", "issue"), [])
         self.talk([*asked, ("What's next?", "\r")], "issue", "create")
         self.assertEqual(self.body()["fields"]["issuetype"], {"name": "Bug"})
+        self.jira("POST", "issue", (400, {"errorMessages": ["No"]}))
+        shown = self.talk([*asked, ("What's next?", "\r")], "issue", "create", "--label", "bug", code=1)
+        saved = re.search(r"To restore: bb issue create --recover (\S+)", shown)[1]
+        self.addCleanup(shutil.rmtree, pathlib.Path(saved).parent)
+        self.jira("POST", "issue", (201, {"key": "SHOP-20"}))
+        self.talk([asked[0], ("Title (T)", "\n"), *asked[2:], ("What's next?", "\r")], "issue", "create", "--recover", saved)
+        self.assertEqual((self.body()["fields"]["summary"], self.body()["fields"]["labels"]), ("T", ["bug"]))
         shown = self.talk([], "issue", "list")
         self.assertRegex(shown, r"ID +STATUS +PRIORITY +TITLE")
         self.assertRegex(shown, r"SHOP-12 +To Do +High +Cart")
@@ -1597,6 +1659,12 @@ class Workflow(Jira):
         self.assertIn("Active sprint: Sprint 4, until 2026-04-01\n", self.bb("project", "view", "1").stdout)
         self.assertEqual(self.bb("project", "item-list", "1").stdout, "Task\tCart: it's broken!\tSHOP-12\tTo Do\tBo Li\n")
         self.assertIn("several boards", self.bb("project", "view", code=1).stderr)
+        self.jira("GET", "field", [{"id": "priority", "name": "Priority"}, {"id": "customfield_9", "name": "Reviewers"}])
+        self.agile("board/1/issue", {"total": 1, "issues": [issue(customfield_9=[person("Ana Pop", "a1"), person("Bo Li", "b1")])]})
+        self.assertEqual(self.bb("board", "item-list", "1", "--field", "priority", "--field-id", "customfield_9").stdout, "Task\tCart: it's broken!\tSHOP-12\tTo Do\tBo Li\tHigh\tAna Pop, Bo Li\n")
+        self.assertTrue(self.last()["query"]["fields"][0].endswith(",priority,customfield_9"))
+        self.assertEqual(self.bb("board", "item-list", "1", "--field", "Reviewers", "--format", "json", "--template", "{{range .items}}{{.reviewers}}{{end}}").stdout, "Ana Pop, Bo Li")
+        self.assertIn("it has: Priority, Reviewers", self.bb("board", "item-list", "1", "--field", "Size", code=1).stderr)
 
     def test_links(self):
         self.bb("issue", "create", "-t", "T", "-b", "", "--link", "relates to=3", "--link", "is cloned by=SHOP-4")
@@ -1771,6 +1839,28 @@ class Search(Jira):
         self.assertEqual(self.last()["query"]["q"], ['(name ~ "shop")'])
         self.assertIn("no stars", self.bb("search", "repos", "--stars", ">5", code=1).stderr)
 
+    def test_sizes_and_languages(self):
+        for text, wanted in (("100", "size >= 102400 AND size < 103424"), (">1", "size >= 2048"), ("<=1", "size < 2048"), ("<1", "size < 1024"), ("1..2", "size >= 1024 AND size < 3072"), ("*..2", "size < 3072")):
+            self.bb("search", "repos", "--owner", "acme", "--include-forks", "true", "--size", text)
+            self.assertEqual(self.last()["query"]["q"], [wanted])
+        self.assertIn("invalid size", self.bb("search", "repos", "--size", "big", code=1).stderr)
+        self.answers["GET", PULLS] = {"values": [pull()], "size": 1}
+        self.bb("search", "prs", "--language", "Go", "--author", "@me", "--owner", "acme")
+        self.assertEqual(self.asked("/repositories/acme")[-1]["q"], ['language = "go"'])
+        self.assertIn("author", self.asked(PULLS)[-1]["q"][0])
+        self.answers["GET", REPO] = {**repository(), "language": "python"}
+        self.assertIn("Fix the cart", self.bb("search", "prs", "--language", "Python", "-R", "acme/shop").stdout)
+        self.assertEqual(self.bb("search", "prs", "--language", "Go", "-R", "acme/shop").stdout, "")
+
+    def test_code_on_the_website(self):
+        self.answers["GET", "/workspaces/acme"] = {"uuid": "{w1}"}
+        opened, browser = self.home / "opened", self.home / "browser.py"
+        browser.write_text(f"import pathlib, sys\npathlib.Path({str(opened)!r}).write_text(sys.argv[1])\n", encoding="utf-8")
+        self.env["BB_BROWSER"] = f"{pathlib.Path(sys.executable).as_posix()} {browser.as_posix()}"
+        self.bb("search", "code", "panic", "-R", "acme/shop", "--language", "go", "--extension", ".go", "--match", "file", "--web")
+        self.assertEqual(parse_qs(urlsplit(opened.read_text()).query), {"q": ["panic repo:shop ext:go lang:go"], "account": ["{w1}"]})
+        self.assertIn("narrow that down", self.bb("search", "code", "x", "--match", "path", code=1).stderr)
+
     def test_issues(self):
         self.assertEqual(self.bb("search", "issues", "cart", "two words", "--assignee", "@me", "--state", "open", "-R", "shop").stdout,
                          "SHOP\tSHOP-12\topen\tCart: it's broken!\tbug, ui\t2026-03-11T12:00:00Z\n")
@@ -1912,6 +2002,74 @@ class Others(Work):
         self.assertIn("--cleanup-tag", self.bb("release", "delete", "v1", "-y", code=1).stderr)
         self.bb("release", "delete", "v1", "-y", "--cleanup-tag")
         self.assertEqual([s["path"].rsplit("/", 1)[1] for s in self.server.seen if s["method"] == "DELETE"], ["v1__a.zip", "v1__b.txt", "v1"])
+
+    def test_release_notes_from_a_tag(self):
+        self.answers["GET", f"{REPO}/refs/branches/main"] = {"target": {"hash": FULL}}
+        self.answers["POST", f"{REPO}/refs/tags"] = (201, {"name": "v3"})
+        self.assertIn("does not exist locally", self.bb("release", "create", "v3", "--notes-from-tag", code=1).stderr)
+        self.commit("Start")
+        self.git("-c", "user.name=a", "-c", "user.email=a@example.com", "tag", "-a", "v3", "-m", "Faster", "-m", "Much.")
+        self.bb("release", "create", "v3", "--notes-from-tag", "-n", "Hi")
+        self.assertEqual(self.body()["message"], "v3\n\nHi\nFaster\n\nMuch.")
+        self.assertIn("`--repo` is not supported", self.bb("release", "create", "v3", "--notes-from-tag", "-R", "acme/shop", code=1).stderr)
+
+        self.answers["GET", f"{REPO}/refs/tags"] = {"values": []}
+        self.bb("release", "create", "v3", "--fail-on-no-commits")
+        self.answers["GET", f"{REPO}/refs/tags"] = {"values": [{"name": "v2", "target": {"hash": "abc"}}]}
+        self.answers["GET", f"{REPO}/commits/{FULL}"] = {"values": []}
+        self.assertIn("no new commits since the last release", self.bb("release", "create", "v3", "--fail-on-no-commits", code=1).stderr)
+        self.assertEqual(self.last()["query"]["exclude"], ["abc"])
+        self.answers["GET", f"{REPO}/commits/{FULL}"] = {"values": [{"hash": FULL}]}
+        self.bb("release", "create", "v3", "--fail-on-no-commits")
+
+    def test_release_download_to_the_terminal(self):
+        self.answers["GET", f"{REPO}/refs/tags/v1"] = {"name": "v1"}
+        self.answers["GET", f"{REPO}/downloads"] = {"values": [{"name": "v1__a.txt", "size": 3}]}
+        self.answers["GET", f"{REPO}/downloads/v1__a.txt"] = (200, b"\x1b[2J", "text/plain")
+        self.assertIn("the asset contains terminal escape sequences", self.bb("release", "download", "v1", "-O", "-", code=1).stderr)
+        self.assertEqual(self.bb("release", "download", "v1", "-O", "-", "--allow-escape-sequences").stdout, "\x1b[2J")
+
+    def snippet(self):
+        found = {"id": 7, "title": "Octo notes", "is_private": True, "creator": ANA, "updated_on": "2026-03-10T12:00:00+00:00", "files": {"a.md": {}, "b.py": {}},
+                 "links": {"html": {"href": "https://bitbucket.org/snippets/acme/xYz/notes"}}}
+        self.env["BB_WORKSPACE"] = "acme"
+        self.answers["GET", "/snippets/acme"] = {"values": [{k: v for k, v in found.items() if k != "files"}]}
+        self.answers["GET", "/snippets/acme/xYz"] = self.answers["PUT", "/snippets/acme/xYz"] = found
+        self.answers["GET", "/snippets/acme/xYz/files/a.md"] = (200, b"# A\nan octopus\n", "text/plain")
+        self.answers["GET", "/snippets/acme/xYz/files/b.py"] = (200, b"b", "text/plain")
+
+    def test_snippets_by_content(self):
+        self.snippet()
+        for pattern, found in (("^Octo", True), ("[.]py$", True), ("octopus", False)):
+            self.assertEqual("acme/xYz" in self.bb("snippet", "list", "--filter", pattern).stdout, found, pattern)
+        self.assertEqual(self.bb("snippet", "list", "--filter", "octo", "--include-content").stdout, "acme/xYz a.md\n    Octo notes\n        an octopus\n\n")
+        self.assertIn("\x1b[30;43mocto\x1b[0mpus", self.bb("snippet", "list", "--filter", "octo", "--include-content", env={"CLICOLOR_FORCE": "1"}).stdout)
+        self.assertIn("without --filter", self.bb("snippet", "list", "--include-content", code=1).stderr)
+        self.assertIn("invalid regular expression", self.bb("snippet", "list", "--filter", "(", code=1).stderr)
+
+    def test_snippet_files_change(self):
+        self.snippet()
+        self.bb("snippet", "edit", "xYz", "-f", "b.py", "-", stdin="  new\n")
+        self.assertRegex(self.last()["body"], r'name="file"; filename="b.py"[\s\S]*\r\n\r\n  new\r?\n\r\n')
+        self.assertIn('has no file "c"', self.bb("snippet", "edit", "xYz", "-f", "c", "-", code=1).stderr)
+        self.assertIn("unsure what file to edit", self.bb("snippet", "edit", "xYz", code=1).stderr)
+        self.assertIn("only one of", self.bb("snippet", "edit", "xYz", "-f", "a.md", "-r", "b.py", code=1).stderr)
+        self.answers["GET", "/snippets/acme/xYz/files/b.py"] = (200, b"\x1b[2J", "text/plain")
+        self.assertIn("pass --allow-escape-sequences to view it", self.bb("snippet", "view", "xYz", "-f", "b.py", code=1).stderr)
+        self.assertEqual(self.bb("snippet", "view", "xYz", "-f", "b.py", "--allow-escape-sequences").stdout, "\x1b[2J")
+
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_snippet_in_an_editor(self):
+        self.snippet()
+        editor = self.home / "editor"
+        editor.write_text('#!/bin/sh\nprintf "  more\\n" >>"$1"\n')
+        editor.chmod(0o755)
+        self.env["BB_EDITOR"] = str(editor)
+        self.talk([("Edit which file?", "a.md\r"), ("What next?", "\r"), ("Edit which file?", "a.md\r"), ("What next?", f"{DOWN}\r")], "snippet", "edit", "xYz")
+        self.assertRegex(self.last()["body"], r'filename="a.md"[\s\S]*\r\n\r\n# A\nan octopus\n  more\n  more\n\r\n')
+
+    def test_licenses(self):
+        self.assertEqual(self.bb("licenses").stdout, (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8"))
 
     def test_gists(self):
         gist = {"id": 7, "title": "Notes", "is_private": True, "creator": ANA, "updated_on": "2026-03-10T12:00:00+00:00", "files": {"a.md": {}, "b.py": {}},
@@ -2138,6 +2296,19 @@ class Skill(Case):
         self.assertEqual((said.count("Updated the bb skill"), said.count("up to date"), said.count("\n")), (1, 1, 2), said)
         self.assertEqual((self.home / ".claude/skills/bb/SKILL.md").read_text(encoding="utf-8"), self.text)
         self.assertIn("github-path", (self.home / ".agents/skills/bb/SKILL.md").read_text(encoding="utf-8"))
+
+    def test_update_flags(self):
+        old = self.text.replace("## Search", "## Old")
+        file = self.home / "mine/bb/SKILL.md"
+        file.parent.mkdir(parents=True)
+        file.write_text(old, encoding="utf-8", newline="\n")
+        self.assertIn("Would update the bb skill in", self.bb("skill", "update", "--dir", str(self.home / "mine"), "--dry-run").stdout)
+        self.assertEqual(file.read_text(encoding="utf-8"), old)
+        self.bb("skill", "update", "bb", "--all", "--dir", str(self.home / "mine"))
+        self.assertEqual(file.read_text(encoding="utf-8"), self.text)
+        self.assertIn("up to date", self.bb("skill", "update", "--dir", str(self.home / "mine")).stderr)
+        self.assertIn("Updated", self.bb("skill", "update", "--force", "--dir", str(self.home / "mine")).stderr)
+        self.assertIn("none of the specified", self.bb("skill", "update", "other", code=1).stderr)
 
     def release(self, tag):
         self.server.answers["GET", "/github/releases/latest"] = (302, None, "text/html", [("Location", f"https://github.com/davidmaniliuc/bb/releases/tag/{tag}")])

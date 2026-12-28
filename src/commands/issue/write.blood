@@ -1,9 +1,12 @@
 namespace bb.commands.issue
 
-pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let call = asked.clone()
+    if call.on("web") && call.given("recover") { fail bb.misuse("the `--recover` flag is not supported with `--web`") }
+    let typed = bb.commands.talk.recover(mut call)? ?? bb.commands.talk.Typed { title: "", body: "" }
     let prompting = bb.platform.can_prompt()
     let title = call.text("title") ?? ""
-    let body = bb.platform.body_flag(call, "")?
+    let body = bb.platform.body_flag(call, typed.body)?
     if !prompting && (title.is_empty() || body.is_none()) && !call.on("web") {
         fail bb.misuse("must provide `--title` and `--body` when not running interactively")
     }
@@ -23,10 +26,26 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if prompting && std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln("\nCreating issue in ${bb.platform.styled(project.key, "36", 2)}\n") }
     let kind = if asking && !call.given("type") && parent.is_none() { project.ask_type()? } else { project.issue_type(call.text("type"), parent)? }
     let extra = extra_fields(call, project, kind)?
-    if title.is_empty() { title = bb.platform.ask("Title", "")? }
+    if title.is_empty() { title = bb.platform.ask("Title", typed.title)? }
     if title.trim().is_empty() { fail bb.stop("title can't be blank") }
-    let text = body ?? if bb.platform.confirm("Write a description?", false)? { bb.platform.edit_text("")? } else { "" }
+    let text = body ?? if bb.platform.confirm(if typed.body.is_empty() { "Write a description?" } else { "Edit the description?" }, false)? { bb.platform.edit_text(typed.body)? } else { typed.body.clone() }
     if asking && bb.platform.choose("What's next?", ["Submit", "Cancel"])? == 1 { fail bb.silent(bb.EXIT_CANCEL) }
+    let made = try { submit(call, project, title, text, kind, assignees, extra, parent)? } catch {
+        e => {
+            if asking || call.on("editor") { bb.commands.talk.save_typed("issue", call, title, text) }
+            fail e
+        },
+    }
+    // The issue exists now, so its address comes out even if a link then fails.
+    bb.platform.print("${made.web_url()}\n")?
+    for other in blockers { site.link("Blocks", other, made.key())? }
+    for other in blocked { site.link("Blocks", made.key(), other)? }
+    for tie in ties { made.tie(tie)? }
+    let _ = made.attach(files)?
+}
+
+priv fn submit(call: bb.cli.Call, project: bb.jira.Project, title: str, text: str, kind: str, assignees: Vec<str>, extra: Vec<(str, std.json.Value)>, parent: Option<bb.jira.Issue>) -> bb.jira.Issue needs { bb.System } fails { bb.Stop } {
+    let site = project.site.clone()
     let fields: Vec<(str, std.json.Value)> = [
         ("project", bb.json.object([("key", bb.json.string(project.key))])),
         ("summary", bb.json.string(title)),
@@ -39,13 +58,7 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.text("milestone") is .Some(name) { fields.push(("fixVersions", bb.json.array([bb.json.object([("name", bb.json.string(name))])]))) }
     for field in extra { fields.push(field.clone()) }
     if parent is .Some(issue) { fields.push(("parent", bb.json.object([("key", bb.json.string(issue.key()))]))) }
-    let made = bb.jira.Issue { site: site.clone(), data: site.call("POST", "issue", .Some(bb.json.object([("fields", bb.json.object(fields))])))? }
-    // The issue exists now, so its address comes out even if a link then fails.
-    bb.platform.print("${made.web_url()}\n")?
-    for other in blockers { site.link("Blocks", other, made.key())? }
-    for other in blocked { site.link("Blocks", made.key(), other)? }
-    for tie in ties { made.tie(tie)? }
-    let _ = made.attach(files)?
+    bb.jira.Issue { site: site.clone(), data: site.call("POST", "issue", .Some(bb.json.object([("fields", bb.json.object(fields))])))? }
 }
 
 /// The fields that flags set on a new issue, and the team this repository's issues usually get.

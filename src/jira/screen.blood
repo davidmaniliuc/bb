@@ -33,6 +33,30 @@ pub fn Issue.edit_fields(i: Issue) -> Vec<Field> needs { bb.System } fails { bb.
     out
 }
 
+/// Every field of the site, also those that no form shows.
+pub fn Site.fields(s: Site) -> Vec<Field> needs { bb.System } fails { bb.Stop } {
+    [Field { id: bb.json.text_at(data, "id"), name: bb.json.text_at(data, "name"), data: data.clone() } for data in bb.json.list_at(bb.json.object([("all", s.call("GET", "field", .None)?)]), "all")]
+}
+
+/// The value of a field as text: a name where Jira gives an object, and commas between several.
+pub fn shown_value(value: std.json.Value) -> str {
+    match value {
+        .List(items) => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(shown_value(items[i])) }
+            std.text.join(parts, ", ")
+        },
+        .Object { .. } => {
+            for key in ["displayName", "name", "value", "title", "key"] {
+                let text = bb.json.text_at(value, key)
+                if !text.is_empty() { return text }
+            }
+            ""
+        },
+        _ => bb.json.text_of(value),
+    }
+}
+
 pub fn Field.kind(f: Field) -> str { bb.json.text_at(f.data, "schema.type") }
 
 pub fn Field.is_sprint(f: Field) -> bool { bb.json.text_at(f.data, "schema.custom").ends_with(":gh-sprint") }

@@ -51,10 +51,10 @@ pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if paginate && jira.is_some() { fail bb.stop("`--paginate` works with Bitbucket only; ask Jira for the next page with its own `startAt` or `nextPageToken`") }
     if paginate && call.given("input") { fail bb.misuse("the `--paginate` option is not supported with `--input`") }
     if call.on("slurp") {
-        if call.given("jq") { fail bb.misuse("the `--slurp` option is not supported with `--jq` or `--template`") }
+        if call.given("jq") || call.given("template") { fail bb.misuse("the `--slurp` option is not supported with `--jq` or `--template`") }
         if !paginate { fail bb.misuse("`--paginate` required when passing `--slurp`") }
     }
-    if [f.clone() for f in ["silent", "jq", "verbose"] if call.given(f)].len() > 1 {
+    if [f.clone() for f in ["template", "jq", "silent", "verbose"] if call.given(f)].len() > 1 {
         fail bb.misuse("only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used")
     }
     let kept_for: u64 = if call.text("cache") is .Some(text) { read_duration(text)? } else { 0 }
@@ -93,7 +93,7 @@ pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         request.url = bb.api.url(next)?
         first = false
         // Pages are JSON objects: a line break keeps them apart.
-        if !call.on("slurp") && !call.given("jq") && !call.on("silent") { bb.platform.print("\n")? }
+        if !call.on("slurp") && !call.given("jq") && !call.given("template") && !call.on("silent") { bb.platform.print("\n")? }
     }
     if call.on("slurp") { bb.platform.print("]")? }
 }
@@ -103,7 +103,7 @@ priv fn next_page(response: bb.api.Response) -> str {
 }
 
 /// Prints the answer, and fails with `problem` when it is an error.
-priv fn show_response(response: bb.api.Response, call: bb.cli.Call, problem: str) needs { std.sys.Env, std.sys.Stdio, std.os.Libc } fails { bb.Stop } {
+priv fn show_response(response: bb.api.Response, call: bb.cli.Call, problem: str) needs { bb.System } fails { bb.Stop } {
     if call.on("include") {
         let lines: Vec<str> = [response.status_line.clone()]
         let headers: Vec<str> = ["${h.name}: ${h.value}" for h in response.headers]
@@ -117,10 +117,14 @@ priv fn show_response(response: bb.api.Response, call: bb.cli.Call, problem: str
         // Nothing to print.
     } else if call.text("jq") is .Some(filter) && ok {
         bb.output.print_jq(text, filter)?
+    } else if call.text("template") is .Some(template) && ok && !text.is_empty() {
+        bb.output.print_template(response.json(), template)?
     } else if !text.is_empty() && bb.platform.color_on(1) {
         bb.output.print_jq(text, ".")?
-    } else {
+    } else if response.is_json() || call.on("allow-escape-sequences") {
         bb.platform.print_bytes(response.body.view_of())?
+    } else {
+        bb.platform.print_foreign(response.body.view_of(), "the response", "pass --allow-escape-sequences to output it anyway")?
     }
     if !ok {
         std.sys.Stdio.eprintln("bb: $problem")

@@ -58,20 +58,27 @@ priv fn write_to(folder: str) -> str needs { bb.System } fails { bb.Stop } {
     bb.platform.save(bb.skills.SKILL, bb.skills.file_in(folder), "", true)?
 }
 
-/// Brings every copy that bb finds to this version.
-pub fn update() needs { bb.System } fails { bb.Stop } {
+/// Brings every copy that bb finds to this version, or only the one in `--dir`.
+pub fn update(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if !call.args.is_empty() && !call.args.contains("bb") { fail bb.stop("none of the specified skills are installed by bb, which only manages its own, `bb`") }
     let folders: Vec<str> = []
-    let project = project_folder()
-    for agent in bb.skills.agents() {
-        folders.push(agent.home_path()?)
-        if project is .Some(top) { folders.push(std.path.join(top, agent.project_folder)) }
+    if call.text("dir") is .Some(folder) {
+        folders.push(folder)
+    } else {
+        let project = project_folder()
+        for agent in bb.skills.agents() {
+            folders.push(agent.home_path()?)
+            if project is .Some(top) { folders.push(std.path.join(top, agent.project_folder)) }
+        }
     }
     let found = bb.skills.installed_in(folders)
     if found.is_empty() { return bb.platform.nothing("the bb skill isn't installed; `bb skill install` does that") }
     for folder in found {
         let path = bb.skills.file_in(folder)
-        if (std.sys.Fs.read_text(path) catch { _ => "" }) == bb.skills.SKILL {
+        if (std.sys.Fs.read_text(path) catch { _ => "" }) == bb.skills.SKILL && !call.on("force") {
             bb.platform.done("The bb skill in $path is up to date")
+        } else if call.on("dry-run") {
+            bb.platform.print("Would update the bb skill in $path\n")?
         } else {
             bb.platform.done("Updated the bb skill in ${write_to(folder)?}")
         }

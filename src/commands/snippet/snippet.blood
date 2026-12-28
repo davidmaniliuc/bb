@@ -46,7 +46,10 @@ priv fn files_of(data: std.json.Value) -> Vec<str> {
 pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let limit = std.num.parse_u64(call.text("limit") ?? "10") ?? 0
     if limit == 0 { fail bb.misuse("invalid limit: ${call.text("limit") ?? ""}") }
+    let filter = call.text("filter") ?? ""
+    if filter.is_empty() && call.on("include-content") { fail bb.misuse("cannot use --include-content without --filter") }
     if call.on("public") && call.on("secret") { fail bb.misuse("specify only one of `--public` or `--secret`") }
+    let wanted: Option<regex.Matcher> = if filter.is_empty() { .None } else { .Some(bb.text.pattern(filter)?) }
     let mine = bb.json.text_at(bb.pulls.me()?, "uuid")
     let workspaces: Vec<str> = if std.sys.Env.var_non_empty("BB_WORKSPACE") is .Some(name) { [name] } else { bb.repo.own_workspaces()? }
     let all: Vec<std.json.Value> = []
@@ -57,6 +60,14 @@ pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         }
     }
     all.sort_by({ a, b => std.text.cmp(bb.text.utc(bb.json.text_at(b, "updated_on")), bb.text.utc(bb.json.text_at(a, "updated_on"))) })
+    if wanted is .Some(pattern) {
+        if call.on("include-content") { return search_files(all, pattern, limit)? }
+        let kept: Vec<std.json.Value> = []
+        for data in all {
+            if kept.len() < limit && (regex.is_match(pattern, bb.json.text_at(data, "title")) || files_of(in_full(data)?.data).any({ name => regex.is_match(pattern, name) })) { kept.push(data.clone()) }
+        }
+        all = kept
+    }
     all.truncate(limit)
     if all.is_empty() { return bb.platform.nothing("no snippets found") }
     let table = bb.output.Table { headers: ["id", "description", "visibility", "updated"] }
@@ -66,6 +77,55 @@ pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
             bb.output.Cell { text: if is_private { "secret" } else { "public" }, style: if is_private { "31" } else { "32" } }, bb.output.time_cell(bb.json.text_at(data, "updated_on"))])
     }
     bb.output.print_table(table)?
+}
+
+/// A snippet of a list, with its files, which a list may leave out.
+priv fn in_full(data: std.json.Value) -> Snippet needs { bb.System } fails { bb.Stop } {
+    let path = place(id_of(data))?
+    Snippet { data: if files_of(data).is_empty() { bb.api.call("GET", path, .None)? } else { data.clone() }, path }
+}
+
+/// Prints every file that has `pattern` in its name, its text or its snippet's title, as `bb search
+/// code` does. `limit` counts snippets.
+priv fn search_files(all: Vec<std.json.Value>, pattern: regex.Matcher, limit: u64) needs { bb.System } fails { bb.Stop } {
+    let found: u64 = 0
+    for data in all {
+        if found >= limit { break }
+        let snippet = in_full(data)?
+        let title = bb.json.text_at(data, "title")
+        let is_found = false
+        for name in files_of(snippet.data) {
+            let bytes = snippet.read(name)?
+            let is_binary = bytes.view_of().any({ b => b == 0 })
+            let text = if is_binary { "" } else { std.text.from_utf8_lossy(bytes.view_of()).replace("\u{1b}", "^[").replace("\r", "\n") }
+            let lines = [line.clone() for line in text.split("\n") if !line.is_empty() && regex.is_match(pattern, line)]
+            if lines.is_empty() && !regex.is_match(pattern, name) && !regex.is_match(pattern, title) { continue }
+            is_found = true
+            let out = "${bb.platform.styled(id_of(data), "34", 1)} ${marked(name, pattern, "32")}\n"
+            if !title.is_empty() { out.push("    ${marked(title, pattern, "1")}\n") }
+            for line in lines { out.push("        ${marked(line, pattern, "")}\n") }
+            bb.platform.print("$out\n")?
+        }
+        if is_found { found += 1 }
+    }
+    if found == 0 { bb.platform.nothing("no snippets found") }
+}
+
+priv fn in_style(style: str, text: str) -> str needs { bb.System } {
+    if text.is_empty() || style.is_empty() { text.clone() } else { bb.platform.styled(text, style, 1) }
+}
+
+/// `text` in `style`, with what `pattern` finds highlighted.
+priv fn marked(text: str, pattern: regex.Matcher, style: str) -> str needs { bb.System } {
+    let out = ""
+    let at: u64 = 0
+    let spans = regex.find_all(pattern, text)
+    for i in 0..spans.len() {
+        let span = spans[i]
+        out.push("${in_style(style, text[at..span.lo].clone())}${bb.platform.styled(text[span.lo..span.hi].clone(), "30;43", 1)}")
+        at = span.hi
+    }
+    "$out${in_style(style, text[at..].clone())}"
 }
 
 priv fn Snippet.read(g: Snippet, name: str) -> std.bytes.Bytes needs { bb.System } fails { bb.Stop } {
@@ -95,7 +155,13 @@ pub fn view(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         if tty && !call.on("raw") && names[i].lower().ends_with(".md") {
             bb.platform.print("${bb.output.markdown(text)}\n")?
         } else {
-            bb.platform.print(if tty { text.replace("\u{1b}", "^[") } else { text })?
+            if call.on("allow-escape-sequences") {
+                bb.platform.print_bytes(bytes.view_of())?
+            } else if tty {
+                bb.platform.print(text.replace("\u{1b}", "^["))?
+            } else {
+                bb.platform.print_foreign(bytes.view_of(), names[i], "pass --allow-escape-sequences to view it anyway")?
+            }
             if !text.ends_with("\n") && (tty || names.len() > 1) { bb.platform.print("\n")? }
         }
     }
@@ -136,12 +202,21 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
 }
 
 pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
-    if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
-    if !["add", "desc", "remove"].any({ flag => call.given(flag) }) { fail bb.misuse("say what to change with `--add`, `--remove` or `--desc`") }
+    if call.args.len() > 2 { fail bb.misuse("too many arguments") }
+    for other in ["add", "filename"] {
+        if call.given("remove") && call.given(other) { fail bb.misuse("specify only one of `--remove` or `--$other`") }
+    }
     let snippet = chosen(call)?
     let parts: Vec<bb.api.Part> = []
     if call.text("desc") is .Some(text) { parts.push(.Text { field: "title", value: text }) }
-    if call.text("add") is .Some(path) {
+    let source = if call.args.len() > 1 { call.args[1].clone() } else { "" }
+    let asked = ["add", "remove"].any({ flag => call.given(flag) })
+    if !asked && (!call.given("desc") || call.given("filename") || !source.is_empty()) {
+        for part in edited_files(snippet, call.text("filename") ?? "", source)? { parts.push(part.clone()) }
+    }
+    if call.text("add") is .Some(name) && !source.is_empty() {
+        parts.push(.Inline { field: "file", name: base_name(name), value: bb.platform.read_text_file(source)? })
+    } else if call.text("add") is .Some(path) {
         if !(std.sys.Fs.exists(path) ?? false) { fail bb.stop("failed to read file $path: no such file") }
         parts.push(.File { field: "file", path: path.clone(), name: base_name(path) })
     }
@@ -150,6 +225,44 @@ pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         let _ = bb.api.call("PUT", snippet.path, .Some(bb.json.object([("files", bb.json.object([(name, std.json.Value.Null)]))])))?
     }
     if !parts.is_empty() { let _ = send_form("PUT", snippet.path, parts)? }
+}
+
+/// The new text of the file `name`, from `source` or an editor. Without a name, a person picks
+/// files until they are done.
+priv fn edited_files(snippet: Snippet, name: str, source: str) -> Vec<bb.api.Part> needs { bb.System } fails { bb.Stop } {
+    let names = files_of(snippet.data)
+    names.sort()
+    if names.is_empty() { fail bb.stop("no file in the snippet") }
+    if !name.is_empty() && !names.contains(name) { fail bb.stop("snippet has no file ${bb.text.quoted(name)}") }
+    let done: Vec<(str, str)> = []
+    while true {
+        let picked = if !name.is_empty() { name.clone() } else if names.len() == 1 { names[0].clone() } else {
+            if !bb.platform.can_prompt() { fail bb.stop("unsure what file to edit; either specify --filename or run interactively") }
+            names[bb.platform.choose("Edit which file?", names)?].clone()
+        }
+        let text: Option<str> = if source.is_empty() {
+            let start = ""
+            let before = [d.1.clone() for d in done if d.0 == picked]
+            if !before.is_empty() {
+                start = before[0].clone()
+            } else {
+                let bytes = snippet.read(picked)?
+                if bytes.view_of().any({ b => b == 0 }) { fail bb.stop("editing binary files not supported") }
+                start = std.text.from_utf8_lossy(bytes.view_of())
+            }
+            let changed = bb.platform.edit_file(start, base_name(picked))?
+            if changed == start { .None } else { .Some(changed) }
+        } else { .Some(bb.platform.read_text_file(source)?) }
+        if text is .Some(new) {
+            done.retain({ d => d.0 != picked })
+            done.push((picked, new.clone()))
+        }
+        if !source.is_empty() || !name.is_empty() || names.len() == 1 { break }
+        let next = bb.platform.choose("What next?", ["Edit another file", "Submit", "Cancel"])?
+        if next == 2 { fail bb.silent(bb.EXIT_CANCEL) }
+        if next == 1 { break }
+    }
+    [.Inline { field: "file", name: d.0.clone(), value: d.1.clone() } for d in done]
 }
 
 pub fn delete(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {

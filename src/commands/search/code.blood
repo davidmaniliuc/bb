@@ -9,6 +9,10 @@ priv struct Hit {
 pub fn code(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let limit = read_limit(call)?
     let wanted = bb.output.json_wanted(command, call)?
+    for part in call.list("match") {
+        if part == "path" { fail bb.stop("Bitbucket only searches what is in files; narrow that down to a path with `--filename`") }
+        if part != "file" { fail bb.misuse("invalid argument ${bb.text.quoted(part)} for \"--match\" flag: valid values are {file|path}") }
+    }
     let scope = bb.pulls.Scope {}
     for name in call.list("repo") { scope.repos.push(bb.repo.parse_repo(name)?) }
     let filters: Vec<std.json.Value> = []
@@ -30,6 +34,7 @@ pub fn code(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
         }
     }
     if words.is_empty() { fail bb.misuse("Bitbucket needs a word to search code for, besides the filters") }
+    if call.on("web") { return bb.platform.open_browser(search_page(words, filters, scope.repos, owners)?)? }
     let is_everywhere = owners.is_empty() && scope.repos.is_empty()
     if is_everywhere { owners = bb.repo.own_workspaces()? }
     for repo in scope.repos {
@@ -47,6 +52,29 @@ pub fn code(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     if wanted is .Some(fields) { return bb.output.print_json(bb.json.array(exported(hits, fields)?), call)? }
     if hits.is_empty() { return no_results("no code results matched your search") }
     print_hits(hits, std.num.max(total, hits.len()))?
+}
+
+/// The address of the same search on Bitbucket's website, which has words for the filters.
+priv fn search_page(words: Vec<str>, filters: Vec<std.json.Value>, repos: Vec<bb.repo.Repo>, owners: Vec<str>) -> str needs { bb.System } fails { bb.Stop } {
+    let query = words.clone()
+    for repo in repos { query.push("repo:${repo.slug}") }
+    for filter in filters {
+        let mark = match bb.json.text_at(filter, "attribute") {
+            "extension" => "ext",
+            "language" => "lang",
+            _ => "path",
+        }
+        query.push("$mark:${bb.json.text_at(filter, "eq")}")
+    }
+    let params: Vec<(str, str)> = [("q", std.text.join(query, " "))]
+    // The page searches one workspace, which it knows by its UUID.
+    let places = owners.clone()
+    for repo in repos {
+        if !places.contains(repo.workspace) { places.push(repo.workspace.clone()) }
+    }
+    if places.len() > 1 { fail bb.stop("Bitbucket's website searches one workspace at a time, not ${std.text.join(places, " and ")}") }
+    if places.len() == 1 { params.push(("account", bb.json.text_at(bb.api.call("GET", "workspaces/${bb.api.escaped(places[0])}", .None)?, "uuid"))) }
+    bb.api.with_query("https://${bb.HOST}/search", params)
 }
 
 priv fn filter_on(attribute: str, value: str) -> std.json.Value {

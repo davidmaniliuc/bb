@@ -12,6 +12,7 @@ priv fn as_json(call: bb.cli.Call) -> bool fails { bb.Stop } {
     let format = call.text("format") ?? ""
     if !(format is "" | "json") { fail bb.misuse("invalid argument ${bb.text.quoted(format)} for \"--format\" flag: valid values are {json}") }
     if format.is_empty() && call.given("jq") { fail bb.stop("cannot use `--jq` without specifying `--format json`") }
+    if format.is_empty() && call.given("template") { fail bb.stop("cannot use `--template` without specifying `--format json`") }
     format == "json"
 }
 
@@ -74,23 +75,53 @@ pub fn view(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     bb.platform.print("$out${bb.platform.styled(url_of(site, board), "90", 1)}\n")?
 }
 
+/// The fields of `--field` and `--field-id`, each once.
+priv fn extra_columns(call: bb.cli.Call, site: bb.jira.Site) -> Vec<bb.jira.Field> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<bb.jira.Field> = []
+    if !call.given("field") && !call.given("field-id") { return out }
+    let known = site.fields()?
+    for name in call.all("field") {
+        let field = bb.jira.field_named(known, name) ?? fail bb.stop("Jira has no field ${bb.text.quoted(name)}; it has: ${std.text.join([f.name.clone() for f in known], ", ")}")
+        if !out.any({ f => f.id == field.id }) { out.push(field) }
+    }
+    for id in call.all("field-id") {
+        let found = [f.clone() for f in known if f.id == id]
+        if found.is_empty() { fail bb.stop("Jira has no field with the ID ${bb.text.quoted(id)}") }
+        if !out.any({ f => f.id == id }) { out.push(found[0].clone()) }
+    }
+    out
+}
+
+/// An item as JSON, with the asked fields under their names.
+priv fn with_fields(i: bb.jira.Issue, extra: Vec<bb.jira.Field>, members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let all = members.clone()
+    for f in extra {
+        if !all.any({ m => m.0 == f.name.lower() }) { all.push((f.name.lower(), bb.json.string(bb.jira.shown_value(bb.json.value_at(i.data, "fields.${f.id}"))))) }
+    }
+    bb.json.object(all)
+}
+
 pub fn item_list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let is_json = as_json(call)?
     let limit = read_limit(call)?
     let (site, board) = chosen(call)?
     let query = call.text("query") ?? ""
-    let path = "board/${bb.json.text_at(board, "id")}/issue?fields=${bb.api.escaped(bb.jira.FIELDS)}${if query.is_empty() { "" } else { "&jql=${bb.api.escaped(query)}" }}"
+    let extra = extra_columns(call, site)?
+    let names = "${bb.jira.FIELDS}${std.text.join([",${f.id}" for f in extra], "")}"
+    let path = "board/${bb.json.text_at(board, "id")}/issue?fields=${bb.api.escaped(names)}${if query.is_empty() { "" } else { "&jql=${bb.api.escaped(query)}" }}"
     let found = [bb.jira.Issue { site: site.clone(), data: data.clone() } for data in site.board_pages(path, "issues", limit)?]
     if is_json {
-        return bb.output.print_json(bb.json.object([("items", bb.json.array([bb.json.object([
+        return bb.output.print_json(bb.json.object([("items", bb.json.array([with_fields(i, extra, [
             ("id", bb.json.string(i.key())), ("title", bb.json.string(i.title())), ("status", bb.json.string(i.status())), ("assignee", bb.json.string(i.assignee())),
             ("content", bb.json.object([("type", bb.json.string(i.kind())), ("number", bb.json.string(i.key())), ("title", bb.json.string(i.title())), ("url", bb.json.string(i.web_url()))])),
         ]) for i in found])), ("totalCount", bb.json.number(found.len()))]), call)?
     }
     if found.is_empty() { return bb.platform.nothing("the board has no items") }
     let table = bb.output.Table { headers: ["type", "title", "number", "status", "assignee"] }
+    for f in extra { table.headers.push(f.name.lower()) }
     for i in found {
         table.rows.push([bb.output.plain(i.kind()), bb.output.plain(bb.text.one_line(i.title())), bb.output.plain(i.key()), bb.output.Cell { text: i.status(), style: i.status_style() }, bb.output.plain(i.assignee())])
+        for f in extra { table.rows[table.rows.len() - 1].push(bb.output.plain(bb.text.one_line(bb.jira.shown_value(bb.json.value_at(i.data, "fields.${f.id}"))))) }
     }
     bb.output.print_table(table)?
 }

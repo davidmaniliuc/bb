@@ -1,0 +1,183 @@
+namespace bb.template
+
+/// What the functions need from outside: the time for `timeago`, and the terminal's width and colors.
+pub struct Place {
+    now: std.time.Timestamp
+    width: u64
+    colored: bool
+}
+
+priv struct Run {
+    place: Place
+    /// `$` and the variables declared so far, the newest last.
+    vars: Vec<(str, Val)>
+    out: str = ""
+    /// The table that `tablerow` fills and `tablerender` prints.
+    rows: Vec<Vec<str>> = []
+    depth: u64 = 0
+}
+
+priv enum Flow {
+    On
+    Break
+    Continue
+}
+
+/// What `t` makes of `json`.
+pub fn Template.apply(t: Template, json: std.json.Value, place: Place) -> str fails { bb.Stop } {
+    let data = val_of(json)
+    let r = Run { place: place.clone(), vars: [("$", data.clone())] }
+    let _ = walk(t, mut r, data, t.body)?
+    // Rows that no `tablerender` printed come last.
+    print_rows(mut r)
+    r.out
+}
+
+priv fn walk(t: Template, mut r: Run, dot: Val, nodes: Vec<Node>) -> Flow fails { bb.Stop } {
+    for node in nodes {
+        let known = r.vars.len()
+        match node {
+            .Text(value) => r.out.push(value),
+            .Break => return .Break,
+            .Continue => return .Continue,
+            .Print(pipe) => {
+                let value = run_pipe(t, mut r, dot, pipe)?
+                // A declaration prints nothing.
+                if pipe.vars.is_empty() { r.out.push(if value is .Missing | .Nil { "<no value>" } else { value.shown() }) }
+            },
+            .If { pipe, yes, no } => {
+                let value = run_pipe(t, mut r, dot, pipe)?
+                let flow = walk(t, mut r, dot, if value.is_true() { yes } else { no })?
+                r.vars.truncate(known)
+                if !(flow is .On) { return flow }
+            },
+            .With { pipe, yes, no } => {
+                let value = run_pipe(t, mut r, dot, pipe)?
+                let flow = if value.is_true() { walk(t, mut r, value, yes)? } else { walk(t, mut r, dot, no)? }
+                r.vars.truncate(known)
+                if !(flow is .On) { return flow }
+            },
+            .Range { pipe, body, empty } => {
+                let pairs = pairs_of(run_pipe(t, mut r, dot, Pipe { commands: pipe.commands.clone() })?)?
+                for (key, value) in pairs {
+                    if pipe.vars.len() == 2 { set_var(mut r, pipe, pipe.vars[0], key)? }
+                    if !pipe.vars.is_empty() { set_var(mut r, pipe, pipe.vars[pipe.vars.len() - 1], value)? }
+                    let flow = walk(t, mut r, value, body)?
+                    r.vars.truncate(known)
+                    if flow is .Break { break }
+                }
+                if pairs.is_empty() {
+                    let flow = walk(t, mut r, dot, empty)?
+                    r.vars.truncate(known)
+                    if !(flow is .On) { return flow }
+                }
+            },
+            .Use { name, pipe } => {
+                let value = if pipe.commands.is_empty() { Val.Nil } else { run_pipe(t, mut r, dot, pipe)? }
+                r.vars.truncate(known)
+                let found: Option<Vec<Node>> = .None
+                for other in t.named {
+                    if other.0 == name { found = .Some(other.1.clone()) }
+                }
+                let nodes = found ?? fail refused("template ${bb.text.quoted(name)} not defined")
+                if r.depth >= 1000 { fail refused("exceeded maximum template depth (1000)") }
+                // A template sees none of its caller's variables.
+                let inner = Run { place: r.place.clone(), vars: [("$", value.clone())], out: r.out.clone(), rows: r.rows.clone(), depth: r.depth + 1 }
+                let _ = walk(t, mut inner, value, nodes)?
+                r.out = inner.out
+                r.rows = inner.rows
+            },
+        }
+    }
+    .On
+}
+
+/// What a range walks over, with the index or key of each.
+priv fn pairs_of(value: Val) -> Vec<(Val, Val)> fails { bb.Stop } {
+    match value {
+        .Missing | .Nil => [],
+        .List(items) => [(.Int { value: i.to_i64() }, items[i].clone()) for i in 0..items.len()],
+        .Map(members) => [(text_val(m.0), m.1.clone()) for m in members],
+        .Int(value) => [(.Int { value: i }, .Int { value: i }) for i in 0..std.num.max(value, 0)],
+        _ => fail refused("range can't iterate over ${value.shown()}"),
+    }
+}
+
+priv fn set_var(mut r: Run, pipe: Pipe, name: str, value: Val) fails { bb.Stop } {
+    if !pipe.is_assignment {
+        r.vars.push((name.clone(), value.clone()))
+        return
+    }
+    let at = r.vars.len()
+    while at > 0 {
+        at -= 1
+        if r.vars[at].0 == name {
+            r.vars[at] = (name.clone(), value.clone())
+            return
+        }
+    }
+    fail refused("undefined variable ${bb.text.quoted(name)}")
+}
+
+priv fn run_pipe(t: Template, mut r: Run, dot: Val, pipe: Pipe) -> Val fails { bb.Stop } {
+    let last: Option<Val> = .None
+    for command in pipe.commands { last = .Some(run_command(t, mut r, dot, command, last)?) }
+    let value = last ?? .Nil
+    for name in pipe.vars { set_var(mut r, pipe, name, value)? }
+    value
+}
+
+/// Runs one command. `piped` is what the one before it answered, which goes last.
+priv fn run_command(t: Template, mut r: Run, dot: Val, command: Vec<Operand>, piped: Option<Val>) -> Val fails { bb.Stop } {
+    let name = match command[0] {
+        .Call(name) => name.clone(),
+        _ => {
+            if piped.is_some() { fail refused("can't give an argument to something that isn't a function") }
+            return run_operand(t, mut r, dot, command[0])?
+        },
+    }
+    if name is "and" | "or" {
+        // These stop at the first value that settles it.
+        let value: Val = .Nil
+        for i in 1..command.len() {
+            value = run_operand(t, mut r, dot, command[i])?
+            if value.is_true() == (name == "or") { return value }
+        }
+        if command.len() == 1 && piped.is_none() { fail refused("wrong number of args for $name: want at least 1 got 0") }
+        return if piped is .Some(last) { last.clone() } else { value }
+    }
+    let args: Vec<Val> = []
+    for i in 1..command.len() { args.push(run_operand(t, mut r, dot, command[i])?) }
+    if piped is .Some(value) { args.push(value.clone()) }
+    call_function(mut r, name, args)?
+}
+
+priv fn run_operand(t: Template, mut r: Run, dot: Val, operand: Operand) -> Val fails { bb.Stop } {
+    match operand {
+        .Dot(fields) => read_path(dot, fields)?,
+        .Var { name, fields } => {
+            let at = r.vars.len()
+            while at > 0 {
+                at -= 1
+                if r.vars[at].0 == name { return read_path(r.vars[at].1, fields)? }
+            }
+            fail refused("undefined variable ${bb.text.quoted(name)}")
+        },
+        .Const(value) => value.clone(),
+        .Nil => .Nil,
+        .Call(name) => run_command(t, mut r, dot, [.Call { name: name.clone() }], .None)?,
+        .Sub { pipe, fields } => read_path(run_pipe(t, mut r, dot, pipe)?, fields)?,
+    }
+}
+
+priv fn read_path(value: Val, fields: Vec<str>) -> Val fails { bb.Stop } {
+    let here = value.clone()
+    for field in fields {
+        here = match here {
+            .Map(_) => here.member(field) ?? .Missing,
+            .Missing | .Nil => fail refused("at <.${std.text.join(fields, ".")}>: nil pointer evaluating interface {}.$field"),
+            _ => fail refused("at <.${std.text.join(fields, ".")}>: can't evaluate field $field in type ${here.kind()}"),
+        }
+    }
+    here
+}

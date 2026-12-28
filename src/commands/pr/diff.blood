@@ -8,18 +8,22 @@ pub fn diff(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let pull = bb.pulls.find(call)?
     if call.on("web") { return bb.platform.open_browser("${pull.web_url()}/diff")? }
     if call.on("name-only") {
-        for entry in pull.diffstat()? { bb.platform.print("${bb.pulls.path_of(entry)}\n")? }
+        for entry in pull.diffstat()? {
+            let path = bb.pulls.path_of(entry)
+            if !is_excluded(path, call.list("exclude")) { bb.platform.print("$path\n")? }
+        }
         return
     }
     let kind = if call.on("patch") { "patch" } else { "diff" }
     let url = bb.api.url("${pull.api_path()}/$kind")?
     let response = bb.api.send(bb.api.Request { url: url.clone() }, bb.api.credential()?)?
     bb.api.check_status(response, url)?
-    let raw = response.body.view_of()
+    let kept = without(response.body.view_of(), call.list("exclude"))
+    let raw = kept.view_of()
     let is_raw = call.on("allow-escape-sequences")
     let colored = color == "always" || (color == "auto" && bb.platform.color_on(1))
     if !colored && (is_raw || !std.sys.Stdio.is_tty(1)) {
-        if !is_raw && response.body.view_of().any({ b => b == 27 }) {
+        if !is_raw && raw.any({ b => b == 27 }) {
             fail bb.stop("the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway")
         }
         return bb.platform.print_bytes(raw)?
@@ -27,6 +31,33 @@ pub fn diff(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let text = std.text.from_utf8_lossy(raw)
     let shown = if is_raw { text } else { text.replace("\u{1b}", "^[") }
     bb.platform.print(if colored { color_diff(shown) } else { shown })?
+}
+
+/// Whether a pattern of `--exclude` fits `path`, or only its name.
+priv fn is_excluded(path: str, patterns: Vec<str>) -> bool {
+    let parts = path.split("/")
+    patterns.any({ p => bb.text.path_fits(p, path) || bb.text.path_fits(p, parts[parts.len() - 1]) })
+}
+
+/// `diff` without the files that `patterns` exclude.
+priv fn without(diff: [u8], patterns: Vec<str>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let is_left_out = false
+    let at: u64 = 0
+    while at < diff.len() {
+        let end = at
+        while end < diff.len() && diff[end] != '\n' { end += 1 }
+        end = std.num.min(end + 1, diff.len())
+        let line = diff[at..end]
+        if line.starts_with(b"diff --git ") {
+            let words = std.text.from_utf8_lossy(line).trim().replace(" \"b/", " b/").split(" b/")
+            let name = words[words.len() - 1].clone()
+            is_left_out = is_excluded(if name.ends_with("\"") { name[..name.len() - 1].clone() } else { name }, patterns)
+        }
+        if !is_left_out { out.push_bytes(line) }
+        at = end
+    }
+    out
 }
 
 pub fn color_diff(text: str) -> str {

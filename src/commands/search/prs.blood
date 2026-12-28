@@ -7,7 +7,9 @@ pub fn prs(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails
     let sort = if one_of(call, "sort", ["created", "updated"])? is .Some(name) { "${name}_on" } else { "created_on" }
     let order = one_of(call, "order", ["asc", "desc"])? ?? "desc"
     let is_oldest_first = call.given("sort") && order == "asc"
-    let found = bb.pulls.search(read_scope(call)?, filter, if is_oldest_first { sort } else { "-$sort" }, limit)?
+    let scope = read_scope(call)?
+    scope.language = (call.text("language") ?? "").lower()
+    let found = bb.pulls.search(scope, filter, if is_oldest_first { sort } else { "-$sort" }, limit)?
     if wanted is .Some(fields) {
         return bb.output.print_json(bb.json.array([
             bb.json.object([(name.clone(), pull_field(pull, name)) for name in fields]) for pull in found.pulls

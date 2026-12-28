@@ -1,0 +1,286 @@
+namespace bb.template
+
+/// Go's `fmt.Sprintf`, for the values a template can have.
+priv fn printf(format: str, args: Vec<Val>) -> str {
+    let out = ""
+    let next: u64 = 0
+    let at: u64 = 0
+    while at < format.len() {
+        let mark = format.find_from("%", at) catch { _ => format.len() }
+        out.push(format[at..mark])
+        if mark == format.len() { break }
+        at = mark + 1
+        let flags = ""
+        while at_byte(format, at) is '-' | '+' | '#' | '0' | ' ' {
+            flags.push(format[at..at + 1])
+            at += 1
+        }
+        let width: Option<i64> = .None
+        let places: Option<i64> = .None
+        for is_places in [false, true] {
+            if is_places {
+                if at_byte(format, at) != '.' { break }
+                at += 1
+                places = .Some(0)
+            }
+            let size: Option<i64> = .None
+            if at_byte(format, at) == '*' {
+                at += 1
+                size = if next < args.len() { (try int_arg(args[next])).ok() } else { .None }
+                next += 1
+            } else {
+                let start = at
+                while is_digit(at_byte(format, at)) { at += 1 }
+                if at > start { size = (try std.num.parse_i64(format[start..at])).ok() }
+            }
+            if size is .Some(n) { if is_places { places = .Some(n) } else { width = .Some(n) } }
+        }
+        if at >= format.len() {
+            out.push("%!(NOVERB)")
+            break
+        }
+        let end = at + 1
+        while !format.is_char_boundary(end) { end += 1 }
+        let verb = format[at..end].clone()
+        at = end
+        if verb == "%" {
+            out.push("%")
+            continue
+        }
+        if next >= args.len() {
+            out.push("%!$verb(MISSING)")
+            continue
+        }
+        let (size, is_left) = match width {
+            .Some(n) => (std.num.min(std.num.max(n, -n), 100000).to_u64(), n < 0 || flags.contains("-")),
+            .None => (0u64, false),
+        }
+        out.push(filled(verb, flags, size, is_left, places, args[next]))
+        next += 1
+    }
+    if next < args.len() {
+        let rest = ["${if v is .Missing | .Nil { "<nil>" } else { "${v.kind()}=${v.shown()}" }}" for v in args.slice(next, args.len())]
+        out.push("%!(EXTRA ${std.text.join(rest, ", ")})")
+    }
+    out
+}
+
+/// `value` in one verb, at least `size` wide. A list or an object has the verb applied to each member.
+priv fn filled(verb: str, flags: str, size: u64, is_left: bool, places: Option<i64>, value: Val) -> str {
+    if verb != "T" {
+        if value is .List(items) { return "[${std.text.join([member(verb, flags, size, is_left, places, item) for item in items], " ")}]" }
+        if value is .Map(members) { return "map[${std.text.join(["${member(verb, flags, size, is_left, places, text_val(m.0))}:${member(verb, flags, size, is_left, places, m.1)}" for m in members], " ")}]" }
+    }
+    let piece = one_value(verb, flags, places, value)
+    let used = [c for c in piece.chars()].len()
+    let gap = if used < size { size - used } else { 0 }
+    if is_left { return "$piece${std.text.repeat(" ", gap)}" }
+    if !flags.contains("0") { return "${std.text.repeat(" ", gap)}$piece" }
+    // Zeros go between the sign and the digits.
+    let signed = piece.starts_with("-") || piece.starts_with("+")
+    "${if signed { piece[..1].clone() } else { "" }}${std.text.repeat("0", gap)}${if signed { piece[1..].clone() } else { piece }}"
+}
+
+priv fn member(verb: str, flags: str, size: u64, is_left: bool, places: Option<i64>, value: Val) -> str {
+    if value is .Missing | .Nil { "<nil>" } else { filled(verb, flags, size, is_left, places, value) }
+}
+
+priv fn one_value(verb: str, flags: str, places: Option<i64>, value: Val) -> str {
+    let decimals = std.num.min(std.num.max(places ?? 6, 0), 18).to_u8()
+    let sign = if flags.contains("+") { "+" } else if flags.contains(" ") { " " } else { "" }
+    let whole = (try int_arg(value)).ok()
+    let number = as_number(value)
+    let is_verb_known = verb is "v" | "s" | "d" | "f" | "F" | "g" | "q" | "t" | "x" | "X" | "c" | "e" | "T"
+    if !is_verb_known || value is .Missing | .Nil && !(verb is "v" | "T") {
+        return if value is .Missing | .Nil { "%!$verb(<nil>)" } else { "%!$verb(${value.kind()}=${value.shown()})" }
+    }
+    if verb == "T" { return if value is .Missing | .Nil { "<nil>" } else { value.kind() } }
+    if whole is .Some(n) {
+        if verb == "d" { return if n < 0 { "$n" } else { "$sign$n" } }
+        if verb == "c" { return std.text.from_scalar(n.to_u32()) }
+    }
+    if number is .Some(n) {
+        if verb is "f" | "F" { return if n < 0.0 { fixed(n, decimals) } else { "$sign${fixed(n, decimals)}" } }
+        if verb == "e" { return with_exponent(n, decimals) }
+        if verb is "v" | "g" {
+            if places is .Some(most) { return to_digits(n, most) }
+            return if n < 0.0 || verb == "v" && sign == "+" { value.shown() } else { "$sign${value.shown()}" }
+        }
+    }
+    if verb is "x" | "X" && value is .Float(n) { return if verb == "X" { hex_float(n).upper() } else { hex_float(n) } }
+    if verb is "x" | "X" && (value is .Text(_) || whole.is_some()) {
+        let text = if value is .Text(text) {
+            std.text.join([bb.text.hex(b.to_u64(), 2) for b in std.bytes.of_str(text)], "")
+        } else {
+            let n = whole ?? 0
+            "${if n < 0 { "-" } else { "" }}${if flags.contains("#") { "0x" } else { "" }}${bb.text.hex(std.num.max(n, -n).to_u64(), 1)}"
+        }
+        return if verb == "X" { text.upper() } else { text }
+    }
+    let is_text_like = value is .Text(_) | .List(_) | .Map(_)
+    let is_right = match verb {
+        "v" => true,
+        "s" | "q" => is_text_like,
+        "t" => value is .Bool(_),
+        _ => false,
+    }
+    if !is_right { return "%!$verb(${value.kind()}=${value.shown()})" }
+    let text = value.shown()
+    if places is .Some(most) && verb != "t" {
+        let kept = ""
+        let left = most
+        for c in text.chars() {
+            if left <= 0 { break }
+            kept.push(std.text.from_scalar(c))
+            left -= 1
+        }
+        text = kept
+    }
+    if verb == "q" { bb.text.quoted(text) } else { text }
+}
+
+/// `%e`: one digit, then `places` decimals and the power of ten.
+priv fn with_exponent(value: f64, places: u8) -> str {
+    let (_, point) = digits_of(value)
+    let power = if value == 0.0 { 0i64 } else { point - 1 }
+    let scaled = value
+    for _ in 0..std.num.max(power, -power) { scaled = if power > 0 { scaled / 10.0 } else { scaled * 10.0 } }
+    let text = fixed(scaled, places)
+    if text.replace("-", "").starts_with("10") {
+        text = fixed(scaled / 10.0, places)
+        power += 1
+    }
+    let size = std.num.max(power, -power)
+    "${text}e${if power < 0 { "-" } else { "+" }}${if size < 10 { "0" } else { "" }}$size"
+}
+
+/// `%x` of a float: its bits, as a hexadecimal fraction and a power of two.
+priv fn hex_float(value: f64) -> str {
+    if value == 0.0 { return "0x0p+00" }
+    let bits = value.to_bits()
+    let power = ((bits >> 52) & 0x7ff).to_i64() - 1023
+    let part = bb.text.hex(bits & 0xfffffffffffff, 13)
+    while part.ends_with("0") { part = part[..part.len() - 1].clone() }
+    "${if value < 0.0 { "-" } else { "" }}0x1${if part.is_empty() { "" } else { ".$part" }}p${if power < 0 { "-" } else { "+" }}${padded(std.num.max(power, -power).to_u64(), 2, "0")}"
+}
+
+/// `%.3g`: at most so many digits in all.
+priv fn to_digits(value: f64, most: i64) -> str {
+    let digits = std.num.clamp(most, 1, 17)
+    let (_, point) = digits_of(value)
+    let places = digits - point
+    if point - 1 < -4 || point > digits { return short_exponent(with_exponent(value, (digits - 1).to_u8())) }
+    let text = fixed(value, std.num.clamp(places, 0, 18).to_u8())
+    if text.contains(".") {
+        while text.ends_with("0") { text = text[..text.len() - 1].clone() }
+        if text.ends_with(".") { text = text[..text.len() - 1].clone() }
+    }
+    text
+}
+
+/// `1.500e+06` without the zeros at the end of its decimals.
+priv fn short_exponent(text: str) -> str {
+    let (front, power) = bb.text.cut(text, "e")
+    if front.contains(".") {
+        while front.ends_with("0") { front = front[..front.len() - 1].clone() }
+        if front.ends_with(".") { front = front[..front.len() - 1].clone() }
+    }
+    "${front}e${power ?? ""}"
+}
+
+/// `text`, an RFC 3339 time, in one of Go's layouts, which show how January 2, 2006 at 15:04:05 looks.
+priv fn formatted_time(layout: str, text: str) -> str fails { bb.Stop } {
+    let at = std.time.parse_rfc3339(text) catch { _ => fail bb.stop("cannot parse ${bb.text.quoted(text)} as a time") }
+    // The time keeps the offset it was written with.
+    let offset: i64 = 0
+    let is_utc = text.ends_with("Z") || text.ends_with("z")
+    if !is_utc {
+        let tail = text[text.len() - 6..].clone()
+        let minutes = (std.num.parse_i64(tail[1..3]) ?? 0) * 60 + (std.num.parse_i64(tail[4..6]) ?? 0)
+        offset = (if tail.starts_with("-") { -minutes } else { minutes }) * 60
+    }
+    let t = std.time.at_offset(at, offset)
+    let days = std.time.days_from_civil(t.date)
+    let weekday = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][((days % 7 + 11) % 7).to_u64()].clone()
+    let year_day = days - std.time.days_from_civil(std.time.Date { year: t.date.year, month: 1, day: 1 }) + 1
+    let month = t.date.month.to_u64()
+    let day = t.date.day.to_u64()
+    let hour = t.time.hour.to_u64()
+    let half = if hour % 12 == 0 { 12u64 } else { hour % 12 }
+    let nano = padded(t.time.nano.to_u64(), 9, "0")
+    let out = ""
+    let i: u64 = 0
+    while i < layout.len() {
+        let rest = layout[i..].clone()
+        let mark = ""
+        // The longer ones come first.
+        for known in ["January", "Jan", "Monday", "Mon", "MST", "2006", "-07:00:00", "-070000", "-07:00", "-0700", "-07", "Z07:00:00", "Z070000", "Z07:00", "Z0700", "Z07", "002", "01", "02", "03", "04", "05", "06", "__2", "_2006", "_2", "15", "PM", "pm", "1", "2", "3", "4", "5"] {
+            if mark.is_empty() && rest.starts_with(known) { mark = known.clone() }
+        }
+        // `Jan` in `Janet` is only text.
+        if mark is "Jan" | "Mon" && at_byte(rest, 3) >= 'a' && at_byte(rest, 3) <= 'z' { mark = "" }
+        if mark.is_empty() && (rest.starts_with(".0") || rest.starts_with(".9") || rest.starts_with(",0") || rest.starts_with(",9")) {
+            let digit = rest.byte(1)
+            let end: u64 = 1
+            while at_byte(rest, end) == digit { end += 1 }
+            if !is_digit(at_byte(rest, end)) && end <= 10 {
+                let part = nano[..end - 1].clone()
+                if digit == '9' { while part.ends_with("0") { part = part[..part.len() - 1].clone() } }
+                if !part.is_empty() { out.push("${rest[..1]}$part") }
+                i += end
+                continue
+            }
+        }
+        if mark.is_empty() {
+            let end = i + 1
+            while !layout.is_char_boundary(end) { end += 1 }
+            out.push(layout[i..end])
+            i = end
+            continue
+        }
+        i += mark.len()
+        out.push(match mark {
+            "January" => std.time.month_long(t.date.month),
+            "Jan" => std.time.month_short(t.date.month),
+            "Monday" => weekday.clone(),
+            "Mon" => weekday[..3].clone(),
+            "MST" => if is_utc { "UTC" } else { zone(offset, "-0700") },
+            "2006" => padded(t.date.year.to_u64(), 4, "0"),
+            "_2006" => "_${padded(t.date.year.to_u64(), 4, "0")}",
+            "06" => padded(t.date.year.to_u64() % 100, 2, "0"),
+            "01" => padded(month, 2, "0"),
+            "1" => "$month",
+            "02" => padded(day, 2, "0"),
+            "_2" => padded(day, 2, " "),
+            "2" => "$day",
+            "002" => padded(year_day.to_u64(), 3, "0"),
+            "__2" => padded(year_day.to_u64(), 3, " "),
+            "15" => padded(hour, 2, "0"),
+            "03" => padded(half, 2, "0"),
+            "3" => "$half",
+            "04" => padded(t.time.minute.to_u64(), 2, "0"),
+            "4" => "${t.time.minute.to_u64()}",
+            "05" => padded(t.time.second.to_u64(), 2, "0"),
+            "5" => "${t.time.second.to_u64()}",
+            "PM" => if hour >= 12 { "PM" } else { "AM" },
+            "pm" => if hour >= 12 { "pm" } else { "am" },
+            _ => if mark.starts_with("Z") && offset == 0 { "Z" } else { zone(offset, "-${mark[1..]}") },
+        })
+    }
+    out
+}
+
+/// An offset the way `shape` shows seven hours behind: `-0700`, `-07:00` and so on.
+priv fn zone(offset: i64, shape: str) -> str {
+    let seconds = std.num.max(offset, -offset).to_u64()
+    let mark = if shape.contains(":") { ":" } else { "" }
+    let out = "${if offset < 0 { "-" } else { "+" }}${padded(seconds / 3600, 2, "0")}"
+    if shape.len() > 3 { out.push("$mark${padded(seconds / 60 % 60, 2, "0")}") }
+    if shape.len() > 6 { out.push("$mark${padded(seconds % 60, 2, "0")}") }
+    out
+}
+
+priv fn padded(n: u64, size: u64, fill: str) -> str {
+    let out = "$n"
+    if out.len() < size { "${std.text.repeat(fill, size - out.len())}$out" } else { out }
+}

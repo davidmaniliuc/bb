@@ -14,7 +14,9 @@ priv struct Commit {
     body: str
 }
 
-pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let call = asked.clone()
+    let typed = bb.commands.talk.recover(mut call)?
     check_create_flags(call)?
     let repo = bb.repo.base_repo(call)?
     let source = find_source(call, repo)?
@@ -33,7 +35,7 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         let kind = if is_draft { "draft pull request" } else { "pull request" }
         std.sys.Stdio.eprintln("\nCreating $kind for ${bb.platform.styled(source.branch, "36", 2)} into ${bb.platform.styled(base, "36", 2)} in ${repo.full_name()}\n")
     }
-    let (title, body) = words(call, repo, source, base)?
+    let (title, body) = words(call, repo, source, base, typed)?
     if title.trim().is_empty() { fail bb.stop("pull request title must not be blank") }
     let reviewers = call.list("reviewer")
     if call.on("dry-run") { return show_dry_run(call, title, body, base, source.branch, reviewers)? }
@@ -46,6 +48,16 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
             _ => {},
         }
     }
+    let made = try { submit(call, repo, source, base, title, body, is_draft)? } catch {
+        e => {
+            if is_asking(call) || call.on("editor") { bb.commands.talk.save_typed("pr", call, title, body) }
+            fail e
+        },
+    }
+    bb.platform.print("${made.web_url()}\n")?
+}
+
+priv fn submit(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str, title: str, body: str, is_draft: bool) -> bb.pulls.PullRequest needs { bb.System } fails { bb.Stop } {
     let origin: Vec<(str, std.json.Value)> = [("branch", bb.json.object([("name", bb.json.string(source.branch))]))]
     if source.repo != repo { origin.push(("repository", bb.json.object([("full_name", bb.json.string(source.repo.full_name()))]))) }
     let request: Vec<(str, std.json.Value)> = [
@@ -56,13 +68,14 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         ("draft", bb.json.boolean(is_draft)),
     ]
     if call.on("close-source-branch") { request.push(("close_source_branch", bb.json.boolean(true))) }
+    let reviewers = call.list("reviewer")
     if !reviewers.is_empty() { request.push(("reviewers", bb.pulls.people(bb.pulls.find_people(repo.workspace, reviewers)?))) }
-    let made = bb.pulls.PullRequest { data: bb.api.call("POST", "${repo.api_path()}/pullrequests", .Some(bb.json.object(request)))?, repo }
-    bb.platform.print("${made.web_url()}\n")?
+    bb.pulls.PullRequest { data: bb.api.call("POST", "${repo.api_path()}/pullrequests", .Some(bb.json.object(request)))?, repo: repo.clone() }
 }
 
 priv fn check_create_flags(call: bb.cli.Call) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { bb.Stop } {
     if call.on("web") {
+        if call.given("recover") { fail bb.misuse("the `--recover` flag is not supported with `--web`") }
         for flag in ["draft", "reviewer", "close-source-branch"] {
             if call.given(flag) { fail bb.misuse("the `--$flag` flag is not supported with `--web`") }
         }
@@ -140,7 +153,7 @@ priv fn is_asking(call: bb.cli.Call) -> bool needs { bb.System } {
 }
 
 /// The title and description, from the flags, the commits, or the user.
-priv fn words(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str) -> (str, str) needs { bb.System } fails { bb.Stop } {
+priv fn words(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str, typed: Option<bb.commands.talk.Typed>) -> (str, str) needs { bb.System } fails { bb.Stop } {
     let title = ""
     let body = ""
     if is_filling(call) || !(call.given("title") && (call.given("body") || call.given("body-file") || call.given("template"))) {
@@ -149,6 +162,10 @@ priv fn words(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str) 
         let filled = fill(commits, source.branch, call.on("fill-first"), call.on("fill-verbose"))
         title = filled.0
         body = filled.1
+    }
+    if typed is .Some(before) {
+        title = before.title.clone()
+        body = before.body.clone()
     }
     if call.text("template") is .Some(path) { body = bb.platform.read_text_file(path)? }
     if call.text("title") is .Some(text) { title = text }

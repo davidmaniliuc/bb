@@ -1,0 +1,19 @@
+namespace bb.cli
+
+test "every command and flag of gh works or says why it can't" {
+    let gaps: Vec<str> = []
+    let tree = command_tree()
+    for i in 0..tree.commands.len() {
+        let command = tree.commands[i]
+        // A group does nothing by itself.
+        if !tree.children(i).is_empty() { continue }
+        match support_of(command) {
+            .Planned => gaps.push(command.path.clone()),
+            .Ready(_) => for flag in command.flags {
+                if !accepts(command, flag.name) && missing_flag(command.path, flag.name).is_none() { gaps.push("${command.path} --${flag.name}") }
+            },
+            .Missing { .. } => {},
+        }
+    }
+    assert std.text.join(gaps, "\n") == ""
+}

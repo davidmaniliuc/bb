@@ -158,21 +158,38 @@ pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
 
 pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.given("notes") && call.given("notes-file") { fail bb.misuse("specify only one of `--notes` or `--notes-file`") }
+    if call.on("notes-from-tag") && call.given("repo") { fail bb.misuse("using `--notes-from-tag` with `--repo` is not supported") }
     if call.args.is_empty() && !bb.platform.can_prompt() { fail bb.misuse("tag required when not running interactively") }
     let files = readable(if call.args.is_empty() { [] } else { call.args.slice(1, call.args.len()) })?
     let tag = if call.args.is_empty() { bb.platform.ask("Tag name", "")? } else { call.args[0].clone() }
     if tag.trim().is_empty() { fail bb.stop("a release needs a tag") }
     let notes = call.text("notes") ?? if call.text("notes-file") is .Some(path) { bb.platform.read_text_file(path)? } else { "" }
     let repo = bb.repo.base_repo(call)?
+    if call.on("fail-on-no-commits") {
+        let last = newest(repo, 1, false)?
+        if !last.is_empty() {
+            let target = bb.repo.resolve_ref(repo, call.text("target") ?? "")?
+            let path = bb.api.with_query("${repo.api_path()}/commits/${bb.api.escaped(target)}", [("exclude", bb.json.text_at(last[0].data, "target.hash")), ("pagelen", "1")])
+            if bb.api.pages(path, 1)?.items.is_empty() { fail bb.stop("no new commits since the last release") }
+        }
+    }
     let has_words = call.given("title") || !notes.is_empty()
     let r = if load(repo, tag)? is .Some(old) {
         if has_words { fail bb.stop("the tag $tag exists already, and Bitbucket can't change a tag's message; leave out the title and the notes to add files to it") }
         if call.given("target") { fail bb.stop("the tag $tag exists already, so `--target` can't move it") }
+        // Its message is on Bitbucket already, so `--notes-from-tag` has nothing to add.
         old.clone()
     } else {
+        if call.on("notes-from-tag") {
+            let own = bb.platform.git(["tag", "--list", tag.clone(), "--format=%(contents)"])?
+            if own.is_empty() { fail bb.stop("cannot generate release notes from tag $tag as it does not exist locally") }
+            // A signature would only be noise in the notes.
+            own = bb.text.cut(own, "-----BEGIN ").0.trim()
+            notes = if notes.is_empty() { own } else { "$notes\n$own" }
+        }
         if call.on("verify-tag") { fail bb.stop("tag $tag doesn't exist in the repo ${repo.full_name()}, aborting due to --verify-tag flag") }
         let request: Vec<(str, std.json.Value)> = [("name", bb.json.string(tag)), ("target", bb.json.object([("hash", bb.json.string(bb.repo.resolve_ref(repo, call.text("target") ?? "")?))]))]
-        if has_words { request.push(("message", bb.json.string("${call.text("title") ?? tag}\n\n$notes".trim()))) }
+        if call.given("title") || !notes.is_empty() { request.push(("message", bb.json.string("${call.text("title") ?? tag}\n\n$notes".trim()))) }
         Release { repo: repo.clone(), tag: tag.clone(), data: bb.api.call("POST", "${repo.api_path()}/refs/tags", .Some(bb.json.object(request)))? }
     }
     bb.platform.print("${r.url()}\n")?
@@ -229,7 +246,10 @@ pub fn download(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         let url = bb.api.url("${r.repo.api_path()}/downloads/${bb.api.escaped(a.stored)}")?
         let answer = bb.api.send(bb.api.Request { url: url.clone() }, bb.api.credential()?)?
         bb.api.check_status(answer, url)?
-        if call.text("output") == .Some("-") { return bb.platform.print_bytes(answer.body.view_of())? }
+        if call.text("output") == .Some("-") {
+            if call.on("allow-escape-sequences") { return bb.platform.print_bytes(answer.body.view_of())? }
+            return bb.platform.print_foreign(answer.body.view_of(), "the asset", "use `--output` to save it to a file, or pass --allow-escape-sequences to output it anyway")?
+        }
         // The name comes from the server, so it can't choose another folder.
         let _ = bb.platform.save(answer.body.view_of(), call.text("output") ?? "$folder/", base_name(a.name), call.on("clobber"))?
     }

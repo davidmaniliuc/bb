@@ -8,6 +8,8 @@ const MOST_REPOS: u64 = 100
 pub struct Scope {
     workspaces: Vec<str> = []
     repos: Vec<bb.repo.Repo> = []
+    /// Only repositories whose main language this is, in lower case.
+    language: str = ""
 }
 
 /// Pull requests found in several places. `total` counts those that were left out too.
@@ -28,7 +30,7 @@ pub fn search(scope: Scope, filter: Filter, sort: str, limit: u64) -> Found need
     params.push(("sort", sort.clone()))
     let conditions = filter.conditions.clone()
     let places: Vec<str> = []
-    if scope.repos.is_empty() && !filter.author.is_empty() {
+    if scope.repos.is_empty() && scope.language.is_empty() && !filter.author.is_empty() {
         for workspace in scope.workspaces {
             for uuid in people_called(workspace, filter.author)? {
                 places.push("workspaces/${bb.api.escaped(workspace)}/pullrequests/${bb.api.escaped(uuid)}")
@@ -37,7 +39,14 @@ pub fn search(scope: Scope, filter: Filter, sort: str, limit: u64) -> Found need
         if places.is_empty() { fail bb.stop("${bb.text.quoted(filter.author)} isn't a member of ${std.text.join(scope.workspaces, " or ")}") }
     } else {
         if !filter.author.is_empty() { conditions.push(person_filter("author", filter.author)?) }
-        let repos = if scope.repos.is_empty() { newest_repos(scope.workspaces)? } else { scope.repos.clone() }
+        let repos = if scope.repos.is_empty() { newest_repos(scope.workspaces, scope.language)? } else { scope.repos.clone() }
+        if !scope.repos.is_empty() && !scope.language.is_empty() {
+            let kept: Vec<bb.repo.Repo> = []
+            for repo in repos {
+                if bb.json.text_at(bb.repo.details(repo)?, "language").lower() == scope.language { kept.push(repo.clone()) }
+            }
+            repos = kept
+        }
         places = ["${repo.api_path()}/pullrequests" for repo in repos]
     }
     if !conditions.is_empty() { params.push(("q", std.text.join(conditions, " AND "))) }
@@ -63,10 +72,12 @@ pub fn search(scope: Scope, filter: Filter, sort: str, limit: u64) -> Found need
 }
 
 /// The repositories of `workspaces` that changed last, as many as a search may ask.
-priv fn newest_repos(workspaces: Vec<str>) -> Vec<bb.repo.Repo> needs { bb.System } fails { bb.Stop } {
+priv fn newest_repos(workspaces: Vec<str>, language: str) -> Vec<bb.repo.Repo> needs { bb.System } fails { bb.Stop } {
+    let params: Vec<(str, str)> = [("pagelen", "100"), ("sort", "-updated_on")]
+    if !language.is_empty() { params.push(("q", "language = ${bb.api.filter_word(language)}")) }
     let all: Vec<std.json.Value> = []
     let total: u64 = 0
-    for page in read_each(["repositories/${bb.api.escaped(w)}?pagelen=100&sort=-updated_on" for w in workspaces], MOST_REPOS)? {
+    for page in read_each([bb.api.with_query("repositories/${bb.api.escaped(w)}", params) for w in workspaces], MOST_REPOS)? {
         total += page.total
         for data in page.items { all.push(data.clone()) }
     }

@@ -2,7 +2,7 @@
 
 ## GitHub CLI
 
-Command names, flags and one-line summaries in `src/cli/command_table.blood` come from [GitHub CLI](https://github.com/cli/cli).
+Command names, flags and one-line summaries in `src/cli/command_table.blood` come from [GitHub CLI](https://github.com/cli/cli). The functions of `--template` and the layout of its tables follow [go-gh](https://github.com/cli/go-gh), Copyright (c) 2021 GitHub Inc., under the same license.
 
 ```text
 MIT License

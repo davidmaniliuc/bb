@@ -93,6 +93,15 @@ While a request runs, gh's spinner turns on stderr if both stdout and stderr are
 - `bb skill workflow` isn't in gh. It keeps the user's text about their team in `workflow.md` of bb's folder, and the skill tells agents to run it. The text isn't copied into the installed skills: an update would overwrite it, and a project's copy could publish it.
 - `bb skill update` leaves alone a copy that `gh skill` installed, which has GitHub's details in its header.
 
+## Templates
+
+`src/template/` is Go's `text/template` with the functions that go-gh adds, over JSON. `tests/templates.json` holds templates and what go-gh v2.17.1 made of them, and `tests/e2e.py` compares bb with it.
+
+- JSON numbers are floats, as in Go, so 1234567 prints as `1.234567e+06`; `printf "%.0f"` prints it in full.
+- bb accepts a few things that Go refuses: comparing a JSON number with a whole one (`eq .number 12`), printing one with `%d`, and `range` over a number with two variables.
+- `timefmt`'s `MST` prints an offset such as `+0200`, where Go names the zone if it is the computer's own.
+- `call` is missing, because JSON has nothing to call.
+
 ## Command mapping
 
 Where Bitbucket or Jira has its own word for a command, that is its name in the help and the docs, and gh's name is an alias.
@@ -122,7 +131,9 @@ Where Bitbucket or Jira has its own word for a command, that is its name in the 
 2. **Core (done):** `pr` and `repo`. The tool is usable from here.
 3. **Pipelines (done):** `pipeline`, `workflow`, `cache`, `secret`, `variable`.
 4. **Jira (done):** `issue`, and `label list`.
-5. **The rest:** `browse`, `workspace`, `alias`, `extension`, `config`, `completion`, `search`, `status`, `snippet`, `branch-restriction`, `release`, the keys and `board` (Jira's boards, to read) are done. Go templates (`--template`) are left.
-6. **`--template`:** a subset of Go's template language. This is the hardest part left.
+5. **The rest:** `browse`, `workspace`, `alias`, `extension`, `config`, `completion`, `search`, `status`, `snippet`, `branch-restriction`, `release`, the keys and `board` (Jira's boards, to read) are done.
+6. **`--template` (done):** Go's template language, in `src/template/`.
+
+Every command and flag of gh 2.108.0 now works or says why it can't, and a test in `src/cli/support_tests.blood` keeps it so.
 
 Testing for real needs an API token and a throwaway Bitbucket repository. Until then, `tests/e2e.py` stands in for Bitbucket.

@@ -5,6 +5,13 @@ pub fn develop(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.on("list") && ["name", "base", "checkout"].any({ flag => call.given(flag) }) {
         fail bb.misuse("specify only one of `--list` or `--name`, `--base` and `--checkout`")
     }
+    if call.text("worktree") is .Some(path) {
+        if path.is_empty() { fail bb.misuse("--worktree cannot be blank") }
+        if call.on("list") { fail bb.misuse("specify only one of `--list` or `--worktree`") }
+        if !call.on("checkout") { fail bb.misuse("--worktree requires --checkout") }
+        // git reads a path that starts with a dash as an option.
+        if path.starts_with("-") { fail bb.misuse("invalid worktree path: ${bb.text.quoted(path)}") }
+    }
     let issue = chosen(call)?
     // `--repo` names the Jira project here, so the repository has a flag of its own.
     let repo = if call.text("branch-repo") is .Some(text) { bb.repo.parse_repo(text)? } else { bb.repo.base_repo(bb.cli.Call { command: call.command })? }
@@ -33,6 +40,11 @@ pub fn develop(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         if remote.repo.full_name().lower() != repo.full_name().lower() { continue }
         bb.platform.git_attached(["fetch", remote.name.clone(), "+refs/heads/$name:refs/remotes/${remote.name}/$name"])?
         let is_here = bb.platform.git_succeeds(["show-ref", "--verify", "--quiet", "refs/heads/$name"])?
+        if call.text("worktree") is .Some(path) {
+            if !is_here { return bb.platform.git_attached(["worktree", "add", "--track", "-b", name.clone(), path, "${remote.name}/$name"])? }
+            bb.platform.git_attached(["worktree", "add", path.clone(), name.clone()])?
+            return bb.platform.git_attached(["-C", path, "merge", "--ff-only", "${remote.name}/$name"])?
+        }
         return bb.platform.git_attached(if is_here { ["checkout", name] } else { ["checkout", "-b", name.clone(), "--track", "${remote.name}/$name"] })?
     }
     fail bb.stop("can't find corresponding remote for ${repo.full_name()}")

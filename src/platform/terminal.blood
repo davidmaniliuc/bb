@@ -9,6 +9,17 @@ pub fn print_bytes(bytes: [u8]) needs { std.sys.Stdio } fails { bb.Stop } {
     let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes) catch { e => fail bb.io_stop(e) }
 }
 
+/// Prints bytes that somebody else wrote. Text with escape sequences could take over a terminal,
+/// and binary data would fill it with noise, so both are refused with the way around them, `advice`.
+pub fn print_foreign(bytes: [u8], what: str, advice: str) needs { std.sys.Stdio } fails { bb.Stop } {
+    if bytes.any({ b => b == 0 }) {
+        if std.sys.Stdio.is_tty(1) { fail bb.stop("$what is binary; $advice") }
+    } else if bytes.any({ b => b == 27 }) {
+        fail bb.stop("$what contains terminal escape sequences; $advice")
+    }
+    print_bytes(bytes)?
+}
+
 /// Whether to color what goes to descriptor `fd`: a terminal without NO_COLOR, or CLICOLOR_FORCE.
 pub fn color_on(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
     std.sys.ColorMode.Auto.is_enabled(fd)
