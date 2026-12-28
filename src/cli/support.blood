@@ -267,8 +267,8 @@ const TOKEN_SCOPES: str = "read:user:bitbucket,read:workspace:bitbucket,read:rep
 /// What it also needs to create, edit and delete repositories, and for `bb secret` and `bb variable`.
 const MORE_SCOPES: str = "admin:repository:bitbucket,delete:repository:bitbucket,admin:pipeline:bitbucket,read:snippet:bitbucket,write:snippet:bitbucket,read:ssh-key:bitbucket,write:ssh-key:bitbucket,read:gpg-key:bitbucket,write:gpg-key:bitbucket,delete:snippet:bitbucket,delete:ssh-key:bitbucket,delete:gpg-key:bitbucket"
 
-/// The last three are for sprints, which are in another API.
-const JIRA_SCOPES: str = "read:jira-work,write:jira-work,read:jira-user,read:project:jira,read:board-scope:jira-software,read:sprint:jira-software"
+/// The last four are for boards and sprints, which are in another API.
+const JIRA_SCOPES: str = "read:jira-work,write:jira-work,read:jira-user,read:project:jira,read:issue-details:jira,read:board-scope:jira-software,read:sprint:jira-software"
 
 const TOKEN_PAGE: str = "https://id.atlassian.com/manage-profile/security/api-tokens"
 

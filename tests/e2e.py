@@ -43,7 +43,7 @@ def known(file, before=""):
             yield methods.split(), re.compile(f"^{before}{shape}/?$")
 
 
-KNOWN = [*known("bitbucket_paths.txt"), *known("jira_paths.txt", "/jira"), *known("jira_paths.txt", GATEWAY), *known("jira_software_paths.txt", "/jira"), (["GET"], re.compile("^/jira/_edge/tenant_info$")),
+KNOWN = [*known("bitbucket_paths.txt"), *known("jira_paths.txt", "/jira"), *known("jira_paths.txt", GATEWAY), *known("jira_software_paths.txt", "/jira"), *known("jira_software_paths.txt", GATEWAY), (["GET"], re.compile("^/jira/_edge/tenant_info$")),
          (["POST"], re.compile("^/site/oauth2/access_token$"))]
 APP = {"key": "appkey", "secret": "appsecret"}
 
@@ -1728,6 +1728,54 @@ class Workflow(Jira):
             "customfield_10001": TEAM, "customfield_10016": 5.0, "customfield_10020": 41, "customfield_10030": {"accountId": "b1"}, "customfield_10031": {"id": "31"}, "duedate": "2027-01-01"})
         self.assertEqual(self.sent("POST", "issueLink"), [{"type": {"name": "Cloners"}, "inwardIssue": {"key": "SHOP-20"}, "outwardIssue": {"key": "SHOP-12"}}])
         self.assertRegex(self.last()["body"], r'filename="log.txt"[\s\S]*\r\n\r\nabc\r\n')
+
+    def test_clone_without_its_sprint(self):
+        self.jira("GET", "issue/SHOP-12", self.full(parent=None))
+        self.answers["GET", "/jira/rest/agile/1.0/board"] = (403, {"errorMessages": ["No boards"]})
+        self.jira("POST", "search/jql", {"issues": []})
+        done = self.bb("issue", "clone", "12", "--sprint", "@current")
+        self.assertEqual(done.stdout, "https://acme.atlassian.net/browse/SHOP-20\n")
+        self.assertIn("! the copy won't be in the sprint you asked for: No boards (HTTP 403)", done.stderr)
+        self.assertNotIn("customfield_10020", self.sent("POST", "issue")[0]["fields"], "nor in the old issue's")
+
+        def refuse(seen):
+            asked = json.loads(seen["body"])["fields"]
+            return (400, {"errors": {"customfield_10020": "No such sprint"}}) if "customfield_10020" in asked else (201, {"key": "SHOP-20"})
+        self.jira("POST", "issue", refuse)
+        self.assertIn("No such sprint", self.bb("issue", "clone", "12", "--field", "Sprint=999").stderr)
+        self.assertEqual([f["fields"].get("customfield_10020") for f in self.sent("POST", "issue")[1:]], [999, None])
+        self.assertIn("No such sprint", self.bb("issue", "create", "-t", "T", "-b", "", "--sprint", "999", code=1).stderr)
+
+    def test_sprints_without_the_boards(self):
+        """A token with scopes that lacks those of the boards API, which answers 401."""
+        root = f"{GATEWAY}/rest/api/2/"
+        for (method, path), answer in list(self.answers.items()):
+            if path.startswith(f"{JIRA}/"):
+                self.answers[method, root + path.removeprefix(f"{JIRA}/")] = answer
+        self.jira("GET", "myself", (401, None))
+        self.answers["GET", "/jira/_edge/tenant_info"] = {"cloudId": GATEWAY.rsplit("/", 1)[1]}
+        self.answers["GET", f"{GATEWAY}/rest/agile/1.0/board"] = (401, {"code": 401, "message": "Unauthorized; scope does not match"})
+        changed = lambda: next(json.loads(s["body"]) for s in reversed(self.server.seen) if s["method"] == "PUT")
+
+        self.bb("issue", "edit", "12", "--field", "Sprint=2641")
+        self.assertEqual(changed(), {"fields": {"customfield_10020": 2641}})
+        self.assertFalse([s for s in self.server.seen if "/agile/" in s["path"]], "an ID needs no board")
+
+        closed = {"id": 40, "name": "Sprint 3", "state": "closed"}
+        def search(seen):
+            jql = json.loads(seen["body"])["jql"]
+            left = [s for s in self.sprints if str(s["id"]) not in jql.partition("NOT IN")[2] and (s["state"] == "active" or "futureSprints" in jql)]
+            return {"issues": [{"fields": {"customfield_10020": [closed, s]}} for s in left[:1]]}
+        self.answers["POST", f"{root}search/jql"] = search
+        for word, sprint in (("@current", 41), ("sprint 5", 42)):
+            self.bb("issue", "edit", "12", "--sprint", word)
+            self.assertEqual(changed(), {"fields": {"customfield_10020": sprint}})
+        said = self.bb("issue", "edit", "12", "--sprint", "Nope", code=4).stderr
+        self.assertIn("This needs `read:board-scope:jira-software` and `read:project:jira`", said)
+        self.assertIn("Or pass the sprint's ID", said)
+        self.assertNotIn("bb auth login", said)
+        self.sprints.append({"id": 43, "name": "Other", "state": "active"})
+        self.assertIn("choose one by its ID: Sprint 4 (41), Other (43)", self.bb("issue", "edit", "12", "--sprint", "@current", code=1).stderr)
 
     def test_worklog_and_watchers(self):
         self.jira("POST", "issue/SHOP-12/worklog", (201, {"timeSpent": "1h 30m"}))

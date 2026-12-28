@@ -64,13 +64,48 @@ pub fn Project.sprints(p: Project, states: str) -> Vec<Sprint> needs { bb.System
     out
 }
 
-/// The sprint a person means: `@current`, its name or its ID.
-pub fn Project.sprint(p: Project, text: str) -> Sprint needs { bb.System } fails { bb.Stop } {
+/// The open sprints that the project's issues are in, read from their field `field`. It needs no
+/// access to boards, but can't see an empty sprint.
+priv fn Project.sprints_of_issues(p: Project, field: Field, is_current: bool) -> Vec<Sprint> needs { bb.System } fails { bb.Stop } {
+    let out: Vec<Sprint> = []
+    let kinds = if is_current { "sprint IN openSprints()" } else { "(sprint IN openSprints() OR sprint IN futureSprints())" }
+    loop {
+        // Asking again without the known ones finds the sprints that a full page hid.
+        let others = if out.is_empty() { "" } else { " AND sprint NOT IN (${std.text.join(["${s.id}" for s in out], ", ")})" }
+        let request = bb.json.object([
+            ("jql", bb.json.string("project = ${bb.api.filter_word(p.key)} AND $kinds$others")),
+            ("fields", bb.json.array([bb.json.string(field.id)])),
+            ("maxResults", bb.json.number(100)),
+        ])
+        let known = out.len()
+        for issue in bb.json.list_at(p.site.call("POST", "search/jql", .Some(request))?, "issues") {
+            for data in bb.json.list_at(issue, "fields.${field.id}") {
+                let sprint = read_sprint(data, "")
+                let is_wanted = sprint.state == "active" || sprint.state == "future" && !is_current
+                if is_wanted && !out.any({ s => s.id == sprint.id }) { out.push(sprint) }
+            }
+        }
+        if out.len() == known { return out }
+    }
+}
+
+/// The ID of the sprint a person means: `@current`, its name or its ID. An ID needs no look-up,
+/// because Jira refuses a wrong one itself.
+pub fn Project.sprint_id(p: Project, field: Field, text: str) -> u64 needs { bb.System } fails { bb.Stop } {
     let word = text.trim()
+    if (try std.num.parse_u64(word)).ok() is .Some(id) { return id }
     let is_current = word == "@current"
-    let all = p.sprints(if is_current { "active" } else { "active,future" })?
-    let found = [s.clone() for s in all if is_current || s.name.lower() == word.lower() || "${s.id}" == word]
-    if found.len() == 1 { return found[0].clone() }
+    let refusal: Option<bb.Stop> = .None
+    let all = p.sprints(if is_current { "active" } else { "active,future" }) catch {
+        e => {
+            if e.code != bb.EXIT_AUTH && !e.message.contains("HTTP 403") { fail e }
+            refusal = .Some(e.clone())
+            p.sprints_of_issues(field, is_current) catch { _ => [] }
+        },
+    }
+    let found = [s.clone() for s in all if is_current || s.name.lower() == word.lower()]
+    if found.len() == 1 { return found[0].id }
+    if found.is_empty() && refusal is .Some(stop) { fail bb.Stop { code: stop.code, message: "${stop.message}\nOr pass the sprint's ID, which works without it: bb found no issue of ${p.key} in ${if is_current { "an active sprint" } else { "an open sprint ${bb.text.quoted(word)}" }}" } }
     let names = std.text.join(["${s.name} (${s.id})" for s in (if found.is_empty() { all } else { found })], ", ")
     if !found.is_empty() { fail bb.stop("${p.key} has several sprints for ${bb.text.quoted(word)}; choose one by its ID: $names") }
     if is_current { fail bb.stop("${p.key} has no active sprint") }

@@ -82,6 +82,21 @@ pub fn wants_fields(call: bb.cli.Call) -> bool {
     call.given("field") || FLAGS.any({ flag => call.given(flag.0) })
 }
 
+/// Whether `flag` is `--sprint`, or a `--field` that sets the sprint in a form that has `fields`.
+priv fn names_sprint(fields: Vec<Field>, flag: bb.cli.Given) -> bool {
+    if flag.name != "field" { return flag.name == "sprint" }
+    let name = bb.text.cut(flag.value, "=").0
+    if field_named(fields, name) is .Some(field) { field.is_sprint() } else { name.trim().lower() == "sprint" }
+}
+
+/// `call` as two: without what it asks about the sprint, and with nothing else about fields.
+pub fn split_sprint(call: bb.cli.Call, fields: Vec<Field>) -> (bb.cli.Call, bb.cli.Call) {
+    let (rest, sprint) = (call.clone(), call.clone())
+    rest.flags.retain({ f => !names_sprint(fields, f) })
+    sprint.flags.retain({ f => names_sprint(fields, f) })
+    (rest, sprint)
+}
+
 /// What `--priority`, `--field NAME=VALUE` and the like ask for, as Jira takes it.
 pub fn Project.field_values(p: Project, call: bb.cli.Call, fields: Vec<Field>) -> Vec<(str, std.json.Value)> needs { bb.System } fails { bb.Stop } {
     let asked: Vec<(str, str)> = []
@@ -106,7 +121,7 @@ pub fn Project.field_values(p: Project, call: bb.cli.Call, fields: Vec<Field>) -
 priv fn Project.value_for(p: Project, field: Field, text: str) -> std.json.Value needs { bb.System } fails { bb.Stop } {
     let is_list = field.kind() == "array"
     if text.trim().is_empty() { return if is_list && !field.is_sprint() { bb.json.array([]) } else { std.json.Value.Null } }
-    if field.is_sprint() { return bb.json.number(p.sprint(text)?.id) }
+    if field.is_sprint() { return bb.json.number(p.sprint_id(field, text)?) }
     if field.is_team() { return bb.json.string(p.team(field, text)?) }
     if !is_list { return p.one_value(field, field.kind(), text)? }
     // An option's name may have a comma in it.

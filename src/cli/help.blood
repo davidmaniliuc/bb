@@ -135,8 +135,12 @@ priv fn description(path: str) -> Option<str> {
             On Linux, or with `--insecure-storage`, it goes in a file in bb's configuration folder.
 
             To log in to a Jira site without the questions, pass `--hostname NAME.atlassian.net`. Jira
-            takes a token of its own, with the scopes `read:jira-work`, `write:jira-work` and
-            `read:jira-user`.
+            takes a token of its own, with these scopes:
+              read:jira-work    write:jira-work    read:jira-user
+
+            For `bb board` and `bb sprint`, and to find a sprint by its name, add:
+              read:project:jira                 read:issue-details:jira
+              read:board-scope:jira-software    read:sprint:jira-software
 
             For scripts, pass the token on standard input with `--with-token` and `--email`. Leave
             `--email` out for a repository, project or workspace access token.

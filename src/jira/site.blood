@@ -127,7 +127,14 @@ pub fn Site.send(s: Site, method: str, path: str, body: Option<std.json.Value>) 
 }
 
 pub fn Site.call(s: Site, method: str, path: str, body: Option<std.json.Value>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
-    s.checked(s.send(method, path, body)?, path)?
+    let answer = s.send(method, path, body)?
+    // A token with scopes can work for issues and be refused here, and logging in again with it won't help.
+    if answer.status == 401 && path.starts_with("rest/agile/") && !s.cloud_id.is_empty() && s.send("GET", "myself", .None)?.status == 200 {
+        let place = bb.text.cut(path, "?").0
+        let scopes = if place.ends_with("/sprint") { "`read:sprint:jira-software`" } else if place.ends_with("/board") { "`read:board-scope:jira-software` and `read:project:jira`" } else { "`read:board-scope:jira-software` and `read:issue-details:jira`" }
+        fail bb.Stop { code: bb.EXIT_AUTH, message: "your token for ${s.host} works, but Jira refuses it for boards and sprints (HTTP 401)\n${s.url(path)?}\nThis needs $scopes. A token's scopes can't change, so create one that has them at ${bb.cli.TOKEN_PAGE}" }
+    }
+    s.checked(answer, path)?
 }
 
 /// The JSON of an answer, or what went wrong.

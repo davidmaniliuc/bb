@@ -21,13 +21,23 @@ pub fn clone(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         ("summary", bb.json.string(call.text("title") ?? old.title())),
         ("issuetype", bb.json.object([("name", bb.json.string(kind))])),
     ]
-    let own = target.field_values(call, form)?
+    let (rest, about_sprint) = bb.jira.split_sprint(call, form)
+    let own = target.field_values(rest, form)?
+    // A sprint that can't be had isn't worth losing the copy for.
+    let sprint: Vec<(str, std.json.Value)> = if bb.jira.wants_fields(about_sprint) {
+        target.field_values(about_sprint, form) catch {
+            e => {
+                bb.platform.warn("the copy won't be in the sprint you asked for: ${e.message}")
+                []
+            },
+        }
+    } else { [] }
     let lost: Vec<str> = []
     if !parent.is_empty() {
         if target.key == home { fields.push(("parent", bb.json.object([("key", bb.json.string(parent))]))) } else { lost.push("Parent") }
     }
     for field in form {
-        if bb.text.comma_list(OWN_FIELDS).contains(field.id) || own.any({ o => o.0 == field.id }) { continue }
+        if bb.text.comma_list(OWN_FIELDS).contains(field.id) || own.any({ o => o.0 == field.id }) || bb.jira.wants_fields(about_sprint) && field.is_sprint() { continue }
         match field.copied(old) {
             .Whole(value) => fields.push((field.id.clone(), value.clone())),
             .Part(value) => {
@@ -40,12 +50,25 @@ pub fn clone(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     }
     for field in own { fields.push(field.clone()) }
     let ties = if call.on("no-link") { [] } else { cloner(target, old)? }
-    let made = bb.jira.Issue { site: site.clone(), data: site.call("POST", "issue", .Some(bb.json.object([("fields", bb.json.object(fields))])))? }
+    let made = bb.jira.Issue { site: site.clone(), data: make(site, fields, sprint)? }
     // The issue exists now, so its address comes out even if something after this fails.
     bb.platform.print("${made.web_url()}\n")?
     if !lost.is_empty() { bb.platform.warn("${target.key} doesn't take these as they were: ${std.text.join(lost, ", ")}") }
     for tie in ties { made.tie(tie)? }
     if !call.on("no-attachments") { copy_files(old, made)? }
+}
+
+/// Creates the issue in `sprint`, or without it when Jira refuses that field.
+priv fn make(site: bb.jira.Site, fields: Vec<(str, std.json.Value)>, sprint: Vec<(str, std.json.Value)>) -> std.json.Value needs { bb.System } fails { bb.Stop } {
+    let all = fields.clone()
+    for field in sprint { all.push(field.clone()) }
+    try { site.call("POST", "issue", .Some(bb.json.object([("fields", bb.json.object(all))])))? } catch {
+        e => {
+            if !sprint.any({ s => e.message.contains("${s.0}: ") }) { fail e }
+            bb.platform.warn("the copy won't be in the sprint you asked for: ${e.message}")
+            site.call("POST", "issue", .Some(bb.json.object([("fields", bb.json.object(fields))])))?
+        },
+    }
 }
 
 /// The link that Jira's own Clone makes. A site can be without it.
