@@ -13,7 +13,7 @@ priv const OUTLINE: str = """
     -->
     """
 
-/// Prints the user's text, or changes it.
+/// Prints the user's text, or changes it. Agents get the Markdown as it was written.
 pub fn workflow(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if !call.args.is_empty() { fail bb.misuse("unknown argument ${bb.text.quoted(call.args[0])}") }
     if call.on("edit") && call.given("body-file") { fail bb.misuse("specify only one of `--edit` or `--body-file`") }
@@ -26,7 +26,7 @@ pub fn workflow(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         if text == OUTLINE.trim() { "" } else { text }
     } else {
         if old.is_empty() { return bb.platform.nothing("no workflow written yet; `bb skill workflow --edit` does that") }
-        return bb.platform.print("$old\n")?
+        return bb.platform.print(if std.sys.Stdio.is_tty(1) { "\n${bb.output.markdown(old)}\n\n" } else { "$old\n" })?
     }
     if new == old { return bb.platform.told("Nothing changed")? }
     bb.platform.save_private(WORKFLOW, if new.is_empty() { "" } else { "$new\n" })?

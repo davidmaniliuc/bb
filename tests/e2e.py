@@ -728,6 +728,13 @@ class Pulls(Work):
         self.assertIn("title:\tOne\ndraft:\tfalse\nbase:\tmain\nhead:\tmy-new_thing\n", shown)
         self.assertEqual(self.last()["method"], "GET")
 
+    @unittest.skipIf(WINDOWS, "needs a pseudo-terminal")
+    def test_dry_run_renders_the_body(self):
+        self.answers["GET", PULLS] = {"values": []}
+        shown = self.talk([], "pr", "create", "-H", "topic", "-t", "Fix", "-b", "It **was** broken", "--dry-run")
+        self.assertIn("Body:", shown)
+        self.assertIn("  It was broken", shown)
+
     def test_edit_keeps_what_it_does_not_change(self):
         self.answers["PUT", f"{PULLS}/12"] = lambda seen: pull()
         self.assertEqual(self.bb("pr", "edit", "12", "-F", "-", stdin="new body").stdout, "https://bitbucket.org/acme/shop/pull-requests/12\n")
@@ -2116,6 +2123,10 @@ class Skill(Case):
         self.env["ADD"] = "Squash."
         self.talk([], "skill", "workflow", "--edit")
         self.assertEqual(self.bb("skill", "workflow").stdout, "Squash.\n")
+        self.env["ADD"] = "Merge with **squash**."
+        self.talk([], "skill", "workflow", "--edit")
+        self.assertIn("  Merge with squash.", self.talk([], "skill", "workflow"))
+        self.assertEqual(self.bb("skill", "workflow").stdout, "Merge with **squash**.\n")
 
     def test_update_changes_only_our_copies(self):
         old = self.text.replace("## Search", "## Old")
