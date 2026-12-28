@@ -1,6 +1,6 @@
 ---
 name: bb
-description: Use the bb command-line tool to work with Bitbucket Cloud and Jira - pull requests, repositories, Pipelines runs and logs, variables, code search and issues. Use it when a repository's remote is on bitbucket.org, when the user mentions Bitbucket, or when you would reach for gh and the project isn't on GitHub.
+description: Use the bb command-line tool to work with Bitbucket Cloud and Jira - pull requests, repositories, Pipelines and their logs, variables, code search and issues. Use it when a repository's remote is on bitbucket.org, when the user mentions Bitbucket, or when you would reach for gh and the project isn't on GitHub.
 license: 0BSD
 ---
 
@@ -45,16 +45,16 @@ bb api repositories/{workspace}/{repo}/pullrequests/12/comments --paginate --jq 
 ## Pipelines
 
 ```sh
-bb run list --branch main --limit 5
-bb run view 123 --log-failed
-bb run watch 123 --exit-status
+bb pipeline list --branch main --limit 5
+bb pipeline view 123 --log-failed
+bb pipeline watch 123 --exit-status
 bb workflow list
 bb workflow run NAME --ref main
 bb variable list
 bb secret set NAME --env production < value.txt
 ```
 
-To fix a failing build: `bb pr checks`, then `bb run view NUMBER --log-failed`.
+To fix a failing build: `bb pr checks`, then `bb pipeline view NUMBER --log-failed`.
 
 ## Issues
 
@@ -122,10 +122,10 @@ Fields make it a POST, so add `--method GET` to send them as a query.
 ```sh
 bb release create v1.2.0 dist/app.zip --title "1.2.0" --notes-file notes.md
 bb release download v1.2.0 --pattern "*.zip" --dir dist
-bb gist create notes.md --desc "Deploy notes"
-bb ruleset check main
+bb snippet create notes.md --desc "Deploy notes"
+bb branch-restriction check main
 bb search prs --review changes_requested --repo WORKSPACE/REPO
-bb project item-list 7 --format json
+bb board item-list 7 --format json
 ```
 
 ## Differences from gh
@@ -134,7 +134,9 @@ bb project item-list 7 --format json
 - Pull requests have reviewers but no labels, assignees, milestones or projects.
 - No `--template` yet; use `--json` with `--jq`.
 - A release is a tag with a message, and its files are repository downloads named `TAG__NAME`. There are no drafts or pre-releases, and `bb release delete` needs `--cleanup-tag`.
-- A gist is a Bitbucket snippet, and its ID is `WORKSPACE/ID`. A ruleset is a branch restriction.
-- `bb project` reads Jira's boards: `list`, `view` and `item-list`.
+- Some commands have Bitbucket's or Jira's name, and gh's is an alias: `snippet` (`gist`), `workspace` (`org`), `pipeline` (`run`), `branch-restriction` (`ruleset`), `board` (`project`).
+  `bb workflow` is what `bitbucket-pipelines.yml` defines, and `bb pipeline` what ran.
+- A snippet's ID is `WORKSPACE/ID`.
+- `bb board` reads Jira's boards: `list`, `view` and `item-list`.
 
 Exit codes: 0 success, 1 failure, 2 cancelled, 4 not logged in, 8 checks still running (`bb pr checks`).

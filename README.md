@@ -6,11 +6,23 @@ It's at an early stage: every command below is tested against a stand-in for Bit
 
 | Works | Over |
 |---|---|
-| `pr`, `repo`, `release`, `gist`, `ruleset`, `ssh-key`, `gpg-key`, `browse`, `org`, `search code`, `search prs`, `search repos` | Bitbucket |
-| `run`, `workflow`, `cache`, `secret`, `variable` | Bitbucket Pipelines |
-| `issue`, `sprint`, `project` (boards, to read), `label list`, `search issues` | Jira Cloud |
+| `pr`, `repo`, `release`, `snippet`, `branch-restriction`, `ssh-key`, `gpg-key`, `browse`, `workspace`, `search code`, `search prs`, `search repos` | Bitbucket |
+| `pipeline`, `workflow`, `cache`, `secret`, `variable` | Bitbucket Pipelines |
+| `issue`, `sprint`, `board` (to read), `label list`, `search issues` | Jira Cloud |
 | `status` | Both |
 | `auth`, `api`, `config`, `alias`, `extension`, `completion`, `skill install`, `update` | |
+
+Where Bitbucket or Jira has its own word, bb uses it, and `gh`'s name is an alias that works the same:
+
+| bb | Alias, from `gh` |
+|---|---|
+| `bb snippet` | `bb gist` |
+| `bb workspace` | `bb org` |
+| `bb pipeline` | `bb run` |
+| `bb branch-restriction` | `bb ruleset` |
+| `bb board` (Jira) | `bb project` |
+
+`bb workflow` keeps its name: it is for what `bitbucket-pipelines.yml` defines, and `bb pipeline` for what ran.
 
 Every other `gh` command exists too: it says that it isn't ready yet, or why Bitbucket can't do it and what to use instead. Flags work the same way.
 [docs/PLAN.md](docs/PLAN.md) has the build order.
@@ -76,7 +88,7 @@ bb auth login
 bb repo clone WORKSPACE/REPO
 bb pr create --fill
 bb pr checks --watch
-bb run view --log-failed
+bb pipeline view --log-failed
 bb api 'repositories/{workspace}/{repo}/pullrequests' --paginate --jq '.values[].title'
 ```
 

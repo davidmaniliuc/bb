@@ -1,5 +1,5 @@
-/// `bb project`: the boards of a Jira project, which `--owner` names by its key.
-namespace bb.commands.project
+/// `bb board`: the boards of a Jira project, which `--owner` names by its key.
+namespace bb.commands.board
 
 priv fn jira_project(call: bb.cli.Call) -> bb.jira.Project needs { bb.System } fails { bb.Stop } {
     let asked = call.clone()

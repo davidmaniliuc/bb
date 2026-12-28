@@ -1,5 +1,5 @@
-/// `bb org`: workspaces, Bitbucket's organizations.
-namespace bb.commands.org
+/// `bb workspace`: workspaces, Bitbucket's organizations.
+namespace bb.commands.workspace
 
 pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let limit = std.num.parse_u64(call.text("limit") ?? "30") ?? 0

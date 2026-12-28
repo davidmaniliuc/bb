@@ -5,7 +5,7 @@ Name `src` when checking: a bare `blood check`, and any `blood lint`, refuse the
 
 ## What this is
 
-`bb` recreates the `gh` CLI for Bitbucket Cloud: same commands, flags, output and exit codes wherever Bitbucket allows it.
+`bb` recreates the `gh` CLI for Bitbucket Cloud: same commands (its names always work), flags, output and exit codes wherever Bitbucket allows it.
 Read `docs/PLAN.md` before starting work. It holds the decisions, the tested findings and the build order.
 
 ## Layout
@@ -41,6 +41,7 @@ A module uses only those below it in this list.
 ## Rules
 
 - The reference is `gh` 2.108.0. Compare with `gh <command> --help`, `gh help reference` and the source at tag `v2.108.0` of `cli/cli`.
+- Bitbucket's and Jira's words come first: a command they name differently has their name, with gh's as an alias (`NAMES` in `tools/gen_commands.py`). Use those names in help, messages and docs. Flags and JSON fields keep gh's.
 - Cloud only (`https://api.bitbucket.org/2.0`, and Jira Cloud for issues). Data Center is out of scope.
 - macOS, Linux and Windows are equal targets. Nothing may need a POSIX shell, and CI must pass on Windows.
 - Send HTTPS requests through the system `curl`. Blood's TLS is unaudited, so don't use it for credentials.

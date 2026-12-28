@@ -1,5 +1,5 @@
-/// `bb run`: gh's workflow run commands, over Bitbucket Pipelines.
-namespace bb.commands.run
+/// `bb pipeline`: gh's workflow run commands, over Bitbucket Pipelines.
+namespace bb.commands.pipeline
 
 pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let limit = std.num.parse_u64(call.text("limit") ?? "20") ?? 0
@@ -24,7 +24,7 @@ pub fn list(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
         return bb.output.print_json(bb.json.array(out), call)?
     }
     if runs.is_empty() {
-        if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("no runs found") }
+        if std.sys.Stdio.is_tty(1) { std.sys.Stdio.eprintln("no pipelines found") }
         return
     }
     let table = bb.output.Table { headers: ["status", "title", "workflow", "branch", "event", "id", "elapsed", "age"] }
@@ -77,7 +77,7 @@ priv fn statuses(status: str) -> Vec<str> fails { bb.Stop } {
         "failure" => ["FAILED"],
         "startup_failure" => ["ERROR"],
         "cancelled" => ["STOPPED"],
-        "neutral" | "skipped" | "stale" | "timed_out" => fail bb.stop("Bitbucket can't filter runs by the status $status"),
+        "neutral" | "skipped" | "stale" | "timed_out" => fail bb.stop("Bitbucket can't filter pipelines by the status $status"),
         _ => fail bb.misuse("invalid argument ${bb.text.quoted(status)} for \"-s, --status\" flag: valid values are {queued|completed|in_progress|requested|waiting|pending|action_required|cancelled|failure|neutral|skipped|stale|startup_failure|success|timed_out}"),
     }
 }

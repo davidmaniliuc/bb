@@ -206,11 +206,13 @@ pub fn help_page(tree: Tree, at: u64, color: bool) -> str {
         let group = tree.commands[i].group
         if group != "HIDDEN" && !groups.contains(group) { groups.push(group.clone()) }
     }
+    let width: u64 = 14
+    for i in tree.children(at) { width = std.num.max(width, tree.commands[i].name().len() + 1) }
     for group in groups {
         let rows: Vec<str> = []
         for i in tree.children(at) {
             let child = tree.commands[i]
-            if child.group == group { rows.push("${pad("${child.name()}:", 14)} ${child.summary}") }
+            if child.group == group { rows.push("${pad("${child.name()}:", width)} ${child.summary}") }
         }
         section(mut out, group, std.text.join(rows, "\n"), color)
     }

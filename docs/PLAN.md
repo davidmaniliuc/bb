@@ -95,31 +95,34 @@ While a request runs, gh's spinner turns on stderr if both stdout and stderr are
 
 ## Command mapping
 
-| gh | Bitbucket |
+Where Bitbucket or Jira has its own word for a command, that is its name in the help and the docs, and gh's name is an alias.
+`NAMES` in `tools/gen_commands.py` lists them. Flags and JSON fields keep gh's names, so scripts written for gh still work.
+
+| Command | Bitbucket |
 |---|---|
 | `pr` | Pull requests. `close` is decline. `lock` has no equivalent, and the API has no endpoint for `reopen` |
 | `repo` | Repositories, forks, deploy keys. `archive` has no endpoint |
-| `run`, `workflow` | Pipelines. Check which operations the API really offers, such as rerun and delete |
+| `pipeline` (`run`), `workflow` | Pipelines: what ran, and what `bitbucket-pipelines.yml` defines. Check which operations the API really offers, such as rerun and delete |
 | `cache`, `secret`, `variable` | Pipelines caches, secured variables, plain variables |
-| `gist` | Snippets |
-| `ruleset` | Branch restrictions |
+| `snippet` (`gist`) | Snippets |
+| `branch-restriction` (`ruleset`) | Branch restrictions |
 | `release` | A tag whose message has the title and the notes. Its files are Downloads named `TAG__NAME`, because Downloads belong to the repository and not to a tag |
-| `org` | Workspaces |
+| `workspace` (`org`) | Workspaces |
 | `search` | Code, pull requests and repositories of the user's workspaces; issues in Jira. Commits can't be searched |
 | `status` | Jira issues assigned to the user, their open pull requests, and those they are asked to review. No mentions or activity feed |
 | `ssh-key`, `gpg-key` | User keys |
 | `issue` | Jira. `bb auth login --hostname NAME.atlassian.net` logs in, `--repo` takes a project key, and `git config bb.jira-project KEY` sets one for a repository. Beyond gh: `--status`, `--jql`, and the fields `status`, `priority` and `dueDate`, because gh's open and closed hide the workflow |
 | `label` | Jira labels, which are plain words. Only `list` has an equivalent |
-| `project` | No equivalent |
+| `board` (`project`) | Jira's boards, to read |
 | `codespace`, `copilot`, `agent-task`, `discussion`, `attestation` | No equivalent |
 
 ## Build order
 
 1. **Foundation (done):** command tree, config, `auth`, `api`, repo detection from git remotes, `--json`, `--jq`, tables.
 2. **Core (done):** `pr` and `repo`. The tool is usable from here.
-3. **Pipelines (done):** `run`, `workflow`, `cache`, `secret`, `variable`.
+3. **Pipelines (done):** `pipeline`, `workflow`, `cache`, `secret`, `variable`.
 4. **Jira (done):** `issue`, and `label list`.
-5. **The rest:** `browse`, `org`, `alias`, `extension`, `config`, `completion`, `search`, `status`, `gist`, `ruleset`, `release`, the keys and `project` (Jira's boards, to read) are done. Go templates (`--template`) are left.
+5. **The rest:** `browse`, `workspace`, `alias`, `extension`, `config`, `completion`, `search`, `status`, `snippet`, `branch-restriction`, `release`, the keys and `board` (Jira's boards, to read) are done. Go templates (`--template`) are left.
 6. **`--template`:** a subset of Go's template language. This is the hardest part left.
 
 Testing for real needs an API token and a throwaway Bitbucket repository. Until then, `tests/e2e.py` stands in for Bitbucket.

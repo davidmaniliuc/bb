@@ -1124,7 +1124,7 @@ class Pipelines(Work):
 
     def test_every_json_field_works(self):
         table = (ROOT / "src/cli/command_table.blood").read_text(encoding="utf-8")
-        fields = table.split("\nC\trun view\t")[1].split("\nJ\t")[1].split("\n")[0]
+        fields = table.split("\nC\tpipeline view\t")[1].split("\nJ\t")[1].split("\n")[0]
         got = json.loads(self.bb("run", "view", "42", "--json", fields).stdout)
         self.assertEqual(sorted(got), sorted(fields.split(",")))
         self.assertEqual((got["databaseId"], got["conclusion"], got["displayTitle"], got["updatedAt"]), (42, "failure", "Fix the cart", "2026-03-10T12:01:05Z"))
@@ -1133,12 +1133,12 @@ class Pipelines(Work):
     def test_run_view(self):
         shown = self.bb("run", "view", "42").stdout
         self.assertTrue(shown.startswith("\nX main default · 42\nTriggered via push about "), shown)
-        self.assertIn("\n\nJOBS\n✓ Build in 30s (ID 42001)\nX Test in 30s (ID 42002)\n    make\n\nTo see what failed, try: bb run view 42 --log-failed\n", shown)
+        self.assertIn("\n\nJOBS\n✓ Build in 30s (ID 42001)\nX Test in 30s (ID 42002)\n    make\n\nTo see what failed, try: bb pipeline view 42 --log-failed\n", shown)
         self.assertIn("✓ Build in 30s (ID 42001)\n    make\n", self.bb("run", "view", "--job", "42001").stdout)
         self.bb("run", "view", "42", "--exit-status", code=1)
         self.bb("run", "view", "--job", "42001", "--exit-status")
-        self.assertIn("Could not find any workflow run with ID 7", self.bb("run", "view", "7", code=1).stderr)
-        self.assertIn("run ID required", self.bb("run", "view", code=1).stderr)
+        self.assertIn("Could not find any pipeline with ID 7", self.bb("run", "view", "7", code=1).stderr)
+        self.assertIn("pipeline ID required", self.bb("run", "view", code=1).stderr)
 
     def test_a_mistake_in_the_yaml(self):
         self.answers["GET", f"{REPO}/pipelines/42"] = {
@@ -1153,7 +1153,7 @@ class Pipelines(Work):
         self.assertEqual(self.bb("run", "view", "42", "--log").stdout, "Build\tUNKNOWN STEP\t+ make\nBuild\tUNKNOWN STEP\tok\nTest\tUNKNOWN STEP\tboom\n")
         self.assertEqual(self.bb("run", "view", "42", "--log-failed").stdout, "Test\tUNKNOWN STEP\tboom\n")
         self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42, "running")
-        self.assertIn("run 42 is still in progress", self.bb("run", "view", "42", "--log", code=1).stderr)
+        self.assertIn("pipeline 42 is still in progress", self.bb("run", "view", "42", "--log", code=1).stderr)
 
     def test_run_watch(self):
         states = iter(["running", "running", "FAILED"])
@@ -1161,7 +1161,7 @@ class Pipelines(Work):
         done = self.bb("run", "watch", "42", "-i", "1", "--exit-status", code=1)
         self.assertEqual(done.stdout.count("JOBS"), 1)
         self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42)
-        self.assertEqual(self.bb("run", "watch", "42").stdout, "Run default (42) has already completed with 'success'\n")
+        self.assertEqual(self.bb("run", "watch", "42").stdout, "Pipeline default (42) has already completed with 'success'\n")
 
     def test_run_cancel_and_rerun(self):
         self.answers["POST", f"{REPO}/pipelines/%7Bp42%7D/stopPipeline"] = (204, None)
@@ -1172,7 +1172,7 @@ class Pipelines(Work):
         self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42, "FAILED", variables=[{"key": "KEY", "secured": True}])
         self.assertIn("KEY", self.bb("run", "rerun", "42", code=1).stderr)
         self.answers["GET", f"{REPO}/pipelines/42"] = pipeline(42, "running")
-        self.assertEqual(self.bb("run", "cancel", "42").stdout, "✓ Request to cancel workflow 42 submitted.\n")
+        self.assertEqual(self.bb("run", "cancel", "42").stdout, "✓ Request to cancel pipeline 42 submitted.\n")
         self.assertIn("still in progress", self.bb("run", "rerun", "42", code=1).stderr)
 
     def test_workflow_list_and_view(self):
@@ -2195,6 +2195,14 @@ class Skill(Case):
             works = shown.split("UNAVAILABLE FLAGS")[0]
             for flag in [w for w in words if w.startswith("--")]:
                 self.assertRegex(works, rf"(?m)^ .*{flag}\b", line)
+
+    def test_names_of_gh_are_aliases(self):
+        for name, alias, below in (("snippet", "gist", "list"), ("workspace", "org", "list"), ("pipeline", "run", "view"),
+                                   ("branch-restriction", "ruleset", "check"), ("branch-restriction", "rs", "check"), ("board", "project", "item-list")):
+            shown = self.bb(name, below, "--help").stdout
+            self.assertIn(f"  bb {name} {below} ", shown)
+            self.assertEqual(self.bb(alias, below, "--help").stdout, shown)
+            self.assertRegex(self.bb(name, "--help").stdout, rf"ALIASES\n  .*bb {alias}\b")
 
 
 if __name__ == "__main__":

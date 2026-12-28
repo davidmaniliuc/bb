@@ -1,5 +1,5 @@
-/// `bb ruleset`: a repository's branch restrictions. Each one is a rule for the branches it matches.
-namespace bb.commands.ruleset
+/// `bb branch-restriction`: a repository's branch restrictions. Each one is a rule for the branches it matches.
+namespace bb.commands.branch_restriction
 
 priv fn rules_of(repo: bb.repo.Repo) -> Vec<std.json.Value> needs { bb.System } fails { bb.Stop } {
     bb.api.pages("${repo.api_path()}/branch-restrictions?pagelen=100", 10000)?.items
@@ -29,9 +29,9 @@ pub fn list(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let repo = bb.repo.base_repo(call)?
     if call.on("web") { return bb.platform.open_browser(page_of(repo))? }
     let rules = rules_of(repo)?
-    if rules.is_empty() { return bb.platform.nothing("no rulesets found in ${repo.full_name()}") }
+    if rules.is_empty() { return bb.platform.nothing("no branch restrictions found in ${repo.full_name()}") }
     let shown = rules.slice(0, std.num.min(limit, rules.len()))
-    if std.sys.Stdio.is_tty(1) { bb.platform.print("\nShowing ${shown.len()} of ${rules.len()} rulesets in ${repo.full_name()}\n\n")? }
+    if std.sys.Stdio.is_tty(1) { bb.platform.print("\nShowing ${shown.len()} of ${rules.len()} branch restrictions in ${repo.full_name()}\n\n")? }
     let table = bb.output.Table { headers: ["id", "name", "source", "status", "rules"] }
     for rule in shown {
         table.rows.push([bb.output.Cell { text: bb.json.text_at(rule, "id"), style: "36" }, bb.output.Cell { text: target(rule), style: "1" },
@@ -45,12 +45,12 @@ pub fn view(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let repo = bb.repo.base_repo(call)?
     if call.on("web") { return bb.platform.open_browser(page_of(repo))? }
     let id = if !call.args.is_empty() { call.args[0].clone() } else {
-        if !bb.platform.can_prompt() { fail bb.misuse("a ruleset ID must be provided when not running interactively") }
+        if !bb.platform.can_prompt() { fail bb.misuse("a branch restriction ID must be provided when not running interactively") }
         let rules = rules_of(repo)?
-        if rules.is_empty() { fail bb.stop("no rulesets found in ${repo.full_name()}") }
-        bb.json.text_at(rules[bb.platform.choose("Which ruleset would you like to view?", ["${bb.json.text_at(r, "id")}: ${target(r)} | ${wording(r)}" for r in rules])?], "id")
+        if rules.is_empty() { fail bb.stop("no branch restrictions found in ${repo.full_name()}") }
+        bb.json.text_at(rules[bb.platform.choose("Which branch restriction would you like to view?", ["${bb.json.text_at(r, "id")}: ${target(r)} | ${wording(r)}" for r in rules])?], "id")
     }
-    let _ = std.num.parse_u64(id) catch { _ => fail bb.misuse("invalid value for ruleset ID: $id is not an integer") }
+    let _ = std.num.parse_u64(id) catch { _ => fail bb.misuse("invalid value for branch restriction ID: $id is not an integer") }
     let rule = bb.api.call("GET", "${repo.api_path()}/branch-restrictions/$id", .None)?
     bb.platform.print("\n${bb.platform.styled(target(rule), "1", 1)}\nID: ${bb.platform.styled(id, "36", 1)}\nSource: ${repo.full_name()} (Repository)\nEnforcement: ${bb.platform.styled("Active", "32", 1)}\n\n${bb.platform.styled("Rules", "1", 1)}\n- ${wording(rule)}\n")?
 }

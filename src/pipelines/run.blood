@@ -101,7 +101,7 @@ pub fn load(repo: bb.repo.Repo, id: str) -> Run needs { bb.System } fails { bb.S
     let _ = std.num.parse_u64(id) catch { _ => fail bb.stop("invalid run-id ${bb.text.quoted(id)}") }
     let path = "${repo.api_path()}/pipelines/$id"
     let answer = bb.api.send_json("GET", path, .None)?
-    if answer.status == 404 { fail bb.stop("Could not find any workflow run with ID $id") }
+    if answer.status == 404 { fail bb.stop("Could not find any pipeline with ID $id") }
     bb.api.check_status(answer, bb.api.url(path)?)?
     Run { repo: repo.clone(), data: answer.json() }
 }
@@ -133,11 +133,11 @@ priv fn add_titles(repo: bb.repo.Repo, mut runs: Vec<Run>) needs { bb.System } f
 /// The run named by the command's first argument, or one a person picks.
 pub fn chosen(call: bb.cli.Call, repo: bb.repo.Repo, unfinished_only: bool) -> Run needs { bb.System } fails { bb.Stop } {
     if !call.args.is_empty() { return load(repo, call.args[0])? }
-    if !bb.platform.can_prompt() { fail bb.misuse("run ID required when not running interactively") }
+    if !bb.platform.can_prompt() { fail bb.misuse("pipeline ID required when not running interactively") }
     let (runs, _) = list(repo, [], 10)?
     if unfinished_only { runs.retain({ r => !r.progress().is_done() }) }
     if runs.is_empty() { fail bb.stop(if unfinished_only { "found no in progress runs" } else { "no runs found" }) }
-    let place = bb.platform.choose("Select a workflow run", [
+    let place = bb.platform.choose("Select a pipeline", [
         "${run.progress().mark().0} ${run.shown_title()}, ${run.definition().name()} [${run.branch()}] ${run.id()}" for run in runs
     ])?
     runs[place].clone()

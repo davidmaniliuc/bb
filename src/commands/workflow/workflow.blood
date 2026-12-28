@@ -60,17 +60,17 @@ pub fn view(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         let tty = std.sys.Stdio.is_tty(1)
         let table = bb.output.Table { headers: ["", "title", "workflow", "branch", "event", "id"] }
         for run in runs {
-            let row = bb.commands.run.progress_cells(run.progress())
+            let row = bb.commands.pipeline.progress_cells(run.progress())
             row.push(bb.output.Cell { text: run.shown_title(), style: "1" })
             row.push(bb.output.plain(run.definition().name()))
             row.push(bb.output.Cell { text: run.branch(), style: "1" })
             row.push(bb.output.plain(run.event()))
-            if !tty { row.push(bb.output.plain(bb.commands.run.elapsed(run))) }
+            if !tty { row.push(bb.output.plain(bb.commands.pipeline.elapsed(run))) }
             row.push(bb.output.Cell { text: run.id(), style: "36" })
             table.rows.push(row)
         }
         bb.output.print_table(table)?
-        bb.platform.print("\nTo see more runs for this workflow, try: bb run list --workflow ${bb.text.quoted(name)}\n")?
+        bb.platform.print("\nTo see more runs for this workflow, try: bb pipeline list --workflow ${bb.text.quoted(name)}\n")?
     }
     bb.platform.print("To see the YAML for this workflow, try: bb workflow view ${bb.text.quoted(name)} --yaml\n")?
 }
@@ -96,7 +96,7 @@ pub fn run(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let made = bb.pipelines.Run { repo: repo.clone(), data: bb.api.call("POST", "${repo.api_path()}/pipelines", .Some(bb.json.object(request)))? }
     if !std.sys.Stdio.is_tty(1) { return bb.platform.print("${made.web_url()}\n")? }
     bb.platform.told("Created workflow_dispatch event for ${bb.platform.styled(d.name(), "36", 1)} at ${bb.platform.styled(ref, "1", 1)}\n${made.web_url()}")?
-    bb.platform.print("\nTo see the created workflow run, try: ${bb.platform.styled("bb run view ${made.id()}", "1", 1)}\nTo see runs for this workflow, try: ${bb.platform.styled("bb run list --workflow=${bb.text.quoted(d.name())}", "1", 1)}\n")?
+    bb.platform.print("\nTo see the created pipeline, try: ${bb.platform.styled("bb pipeline view ${made.id()}", "1", 1)}\nTo see runs for this workflow, try: ${bb.platform.styled("bb pipeline list --workflow=${bb.text.quoted(d.name())}", "1", 1)}\n")?
 }
 
 /// The variables for a run, from `-f`, from `-F` where `@file` reads a file, or as JSON on stdin.

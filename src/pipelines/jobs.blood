@@ -26,7 +26,7 @@ pub fn load_job(repo: bb.repo.Repo, id: str) -> Job needs { bb.System } fails { 
     for job in jobs(run)? {
         if job.id == number { return job.clone() }
     }
-    fail bb.stop("run ${run.id()} has no job $id")
+    fail bb.stop("pipeline ${run.id()} has no job $id")
 }
 
 pub fn Job.name(j: Job) -> str {

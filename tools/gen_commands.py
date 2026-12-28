@@ -15,6 +15,22 @@ import sys
 GH = "2.108.0"
 OUT = pathlib.Path(__file__).resolve().parent.parent / "src" / "cli" / "command_table.blood"
 SKIP_GROUPS = {"ALIAS COMMANDS", "HELP TOPICS"}
+# Commands that Bitbucket or Jira has its own word for: that word, and a summary. gh's name stays as an alias.
+NAMES = {
+    "gist": ("snippet", "Manage snippets"),
+    "org": ("workspace", "List your workspaces"),
+    "project": ("board", "Read Jira's boards"),
+    "ruleset": ("branch-restriction", "View a repository's branch restrictions"),
+    "run": ("pipeline", "View, watch, cancel and rerun pipelines"),
+}
+SUMMARIES = {"workflow": "View and run what bitbucket-pipelines.yml defines"}
+# The same words in the texts of every command, then in those of one group.
+WORDS = [("an organization", "a workspace"), ("organizations", "workspaces"), ("organization", "workspace"), ("Organization", "Workspace"), ("gists", "snippets"), ("gist", "snippet")]
+GROUP_WORDS = {
+    "project": [("Projects", "board"), ("projects", "boards"), ("project", "board")],
+    "ruleset": [("ruleset-id", "restriction-id"), ("rulesets", "branch restrictions"), ("ruleset", "branch restriction")],
+    "run": [("workflow runs", "pipelines"), ("workflow run", "pipeline"), ("runs", "pipelines"), ("run", "pipeline")],
+}
 SECTION = re.compile(r"^[A-Z][A-Z /]+$")
 ENTRY = re.compile(r"^  ([a-z][a-z0-9-]*):\s+(.*)$")
 FLAG = re.compile(r"^\s*(?:-(\w), )?--([a-z][a-z0-9-]*)(\[=true\|false\])?(?: (\S+))?(?:\s{2,}(.*))?$")
@@ -34,10 +50,16 @@ def page(path):
     return sections
 
 
-def rebrand(text):
-    for old, new in (("GitHub Actions", "Pipelines"), ("GitHub", "Bitbucket"), ("github.com", "bitbucket.org")):
+def rebrand(text, group=""):
+    for old, new in (("GITHUB ACTIONS", "PIPELINES"), ("GitHub Actions", "Pipelines"), ("GitHub", "Bitbucket"), ("github.com", "bitbucket.org")):
         text = text.replace(old, new)
+    for old, new in [*WORDS, *GROUP_WORDS.get(group, [])]:
+        text = re.sub(rf"\b{old}\b", new, text)
     return re.sub(r"\bgh\b", "bb", text)
+
+
+def spelled(path):
+    return " ".join([NAMES[path[0]][0], *path[1:]] if path and path[0] in NAMES else path)
 
 
 def walk(path, summary, group, rows):
@@ -45,7 +67,19 @@ def walk(path, summary, group, rows):
     usage = next(line.strip() for line in sections["USAGE"] if line.strip())
     spellings = " ".join(sections.get("ALIASES", [])).split(",")
     aliases = dict.fromkeys(words[-1] for a in spellings if (words := a.split()) and words[-1] != path[-1])
-    rows.append(["C", " ".join(path), ",".join(aliases), rebrand(group), rebrand(usage), rebrand(summary)])
+    top = path[0] if path else ""
+    # The command itself is cut off first, so that only its operands are reworded.
+    start = " ".join(["gh", *path])
+    if not usage.startswith(start):
+        sys.exit(f"unreadable usage of {start}: {usage!r}")
+    usage = " ".join(["bb", spelled(path)]).strip() + rebrand(usage[len(start):], top)
+    summary = rebrand(summary, top)
+    if len(path) == 1:
+        summary = SUMMARIES.get(top, summary)
+        if top in NAMES:
+            aliases = {top: None, **aliases}
+            summary = f"{NAMES[top][1]} (alias: {top})"
+    rows.append(["C", spelled(path), ",".join(aliases), rebrand(group), usage, summary])
     for line in sections.get("FLAGS", []):
         if not line.strip():
             continue
@@ -53,7 +87,7 @@ def walk(path, summary, group, rows):
         if not m:
             sys.exit(f"unreadable flag of gh {' '.join(path)}: {line!r}")
         short, name, boolean, value, text = m.groups()
-        rows.append(["F", short or "", name, "" if boolean else value or "string", rebrand(text or "")])
+        rows.append(["F", short or "", name, "" if boolean else rebrand(value or "string"), rebrand(text or "", top)])
     fields = " ".join(sections.get("JSON FIELDS", [])).replace(",", " ").split()
     if fields:
         rows.append(["J", ",".join(fields)])

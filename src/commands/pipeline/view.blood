@@ -1,4 +1,4 @@
-namespace bb.commands.run
+namespace bb.commands.pipeline
 
 pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let wanted = bb.output.json_wanted(command, call)?
@@ -7,7 +7,7 @@ pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     let repo = bb.repo.base_repo(call)?
     let only: Option<bb.pipelines.Job> = .None
     let run = if call.text("job") is .Some(id) {
-        if !call.args.is_empty() { bb.platform.warn("both run and job IDs specified; ignoring run ID") }
+        if !call.args.is_empty() { bb.platform.warn("both pipeline and job IDs specified; ignoring pipeline ID") }
         let job = bb.pipelines.load_job(repo, id)?
         only = .Some(job.clone())
         job.run.clone()
@@ -23,7 +23,7 @@ pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
     let progress = if only is .Some(job) { job.progress() } else { run.progress() }
     if call.on("log") || call.on("log-failed") {
         if !progress.is_done() {
-            fail bb.stop("${if only is .Some(job) { "job ${job.id}" } else { "run ${run.id()}" }} is still in progress; logs will be available when it is complete")
+            fail bb.stop("${if only is .Some(job) { "job ${job.id}" } else { "pipeline ${run.id()}" }} is still in progress; logs will be available when it is complete")
         }
         for job in jobs {
             if call.on("log") || job.progress().is_failure() { print_log(job)? }
@@ -32,13 +32,13 @@ pub fn view(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fail
         bb.platform.print("\n")?
         show_header(run)?
         if jobs.is_empty() && progress.is_failure() {
-            bb.platform.print("${bb.platform.styled("X", "31", 1)} ${bb.platform.styled("This run likely failed because of a workflow file issue.", "1", 1)}\n")?
+            bb.platform.print("${bb.platform.styled("X", "31", 1)} ${bb.platform.styled("This pipeline likely failed because of a workflow file issue.", "1", 1)}\n")?
             if !run.error().is_empty() { bb.platform.print("${run.error()}\n")? }
             bb.platform.print("\nFor more information, see: ${bb.platform.styled(run.web_url(), "1", 1)}\n")?
         } else {
             if only.is_none() { bb.platform.print("${bb.platform.styled("JOBS", "1", 1)}\n")? }
             show_jobs(jobs, call.on("verbose") || only.is_some())?
-            bb.platform.print("\n${advice(run, jobs, only.is_some())}\n${bb.platform.styled("View this run on Bitbucket: ${run.web_url()}", "90", 1)}\n")?
+            bb.platform.print("\n${advice(run, jobs, only.is_some())}\n${bb.platform.styled("View this pipeline on Bitbucket: ${run.web_url()}", "90", 1)}\n")?
         }
     }
     if call.on("exit-status") && progress.is_failure() { fail bb.silent(1) }
@@ -84,14 +84,14 @@ priv fn advice(run: bb.pipelines.Run, jobs: Vec<bb.pipelines.Job>, is_one: bool)
     if is_one {
         let job = jobs[0].clone()
         return if job.progress().is_failure() {
-            "To see the logs for the failed steps, try: bb run view --log-failed --job=${job.id}"
+            "To see the logs for the failed steps, try: bb pipeline view --log-failed --job=${job.id}"
         } else {
-            "To see the full job log, try: bb run view --log --job=${job.id}"
+            "To see the full job log, try: bb pipeline view --log --job=${job.id}"
         }
     }
-    if run.progress().is_failure() { return "To see what failed, try: bb run view ${run.id()} --log-failed" }
-    if jobs.len() == 1 { return "For more information about the job, try: bb run view --job=${jobs[0].id}" }
-    "For more information about a job, try: bb run view --job=<job-id>"
+    if run.progress().is_failure() { return "To see what failed, try: bb pipeline view ${run.id()} --log-failed" }
+    if jobs.len() == 1 { return "For more information about the job, try: bb pipeline view --job=${jobs[0].id}" }
+    "For more information about a job, try: bb pipeline view --job=<job-id>"
 }
 
 pub fn watch(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
@@ -102,12 +102,12 @@ pub fn watch(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let name = bb.platform.styled(run.definition().name(), "1", 1)
     let id = bb.platform.styled(run.id(), "36", 1)
     if run.progress().is_done() {
-        bb.platform.print("Run $name ($id) has already completed with '${run.progress().conclusion}'\n")?
+        bb.platform.print("Pipeline $name ($id) has already completed with '${run.progress().conclusion}'\n")?
     } else {
         loop {
             run = bb.pipelines.load(repo, run.id())?
             let is_last = run.progress().is_done()
-            bb.platform.refresh_screen(if is_last { "" } else { "Refreshing run status every $interval seconds. Press Ctrl+C to quit." })?
+            bb.platform.refresh_screen(if is_last { "" } else { "Refreshing pipeline status every $interval seconds. Press Ctrl+C to quit." })?
             if is_last || std.sys.Stdio.is_tty(1) {
                 show_header(run)?
                 bb.platform.print("${bb.platform.styled("JOBS", "1", 1)}\n")?
@@ -119,7 +119,7 @@ pub fn watch(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
             std.sys.Clock.sleep(std.time.Duration { ns: interval * 1000000000 })
         }
         let (mark, style) = run.progress().mark()
-        if std.sys.Stdio.is_tty(1) { bb.platform.print("\n${bb.platform.styled(mark, style, 1)} Run $name ($id) completed with '${run.progress().conclusion}'\n")? }
+        if std.sys.Stdio.is_tty(1) { bb.platform.print("\n${bb.platform.styled(mark, style, 1)} Pipeline $name ($id) completed with '${run.progress().conclusion}'\n")? }
     }
     if call.on("exit-status") && run.progress().conclusion != "success" { fail bb.silent(1) }
 }
