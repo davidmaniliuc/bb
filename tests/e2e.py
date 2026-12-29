@@ -261,7 +261,8 @@ class Auth(Case):
         # When no D-Bus daemon is reachable, bb falls back cleanly to hosts.json.
         store.with_suffix(".down").touch()
         self.login()
-        self.assertIn(TOKEN, (self.home / "config/hosts.json").read_text(encoding="utf-8"))
+        hosts = json.loads((self.home / "config/hosts.json").read_text(encoding="utf-8"))
+        self.assertEqual(hosts["accounts"][0]["token"], TOKEN)
 
     @unittest.skipIf(WINDOWS, "the spies are shell scripts; the code under test is the same everywhere")
     def test_token_never_reaches_arguments(self):
