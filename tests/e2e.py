@@ -466,6 +466,10 @@ class Api(Case):
         self.paged()
         self.assertEqual(self.bb("api", "--paginate", "repositories/a/b/commits", "-q", ".values[]").stdout, "1\n2\n3\n")
         self.assertEqual([p["values"] for p in json.loads(self.bb("api", "--paginate", "--slurp", "repositories/a/b/commits").stdout)], [[1, 2], [3]])
+        self.assertEqual(self.bb("api", "--paginate", "--slurp", "repositories/a/b/commits", "-q", "[.[].values[]] | length").stdout, "3\n")
+        self.assertEqual(self.bb("api", "--paginate", "--slurp", "repositories/a/b/commits", "-t", "{{len .}}").stdout, "2")
+        self.assertIn("not supported for non-GET", self.bb("api", "--paginate", "repositories/a/b/commits", "-f", "state=OPEN", code=1).stderr)
+        self.assertEqual(self.bb("api", "--paginate", "-X", "GET", "repositories/a/b/commits", "-f", "state=OPEN", "-q", ".values[]").stdout, "1\n2\n3\n")
         lines = self.bb("api", "--paginate", "repositories/a/b/commits").stdout.splitlines()
         self.assertEqual([json.loads(line)["values"] for line in lines], [[1, 2], [3]])
 
@@ -648,9 +652,15 @@ class Pulls(Work):
         self.quiet_pull()
         text = "## Why\n\nIt **was** `slow`.\n\n- one\n- two\n\x1b[2J"
         self.answers["GET", f"{PULLS}/12"] = pull(description=text)
-        shown = self.talk([], "pr", "view", "12")
+        self.answers["GET", f"{PULLS}/12/comments"] = {"values": [
+            {"id": 1, "content": {"raw": "Off by one"}, "created_on": "2026-03-10T12:00:00+00:00", "user": ANA, "inline": {"path": "src/a.py", "to": 42}},
+            {"id": 2, "content": {"raw": "Why?"}, "created_on": "2026-03-10T12:05:00+00:00", "user": BO, "inline": {"path": "src/a.py", "from": 7}},
+        ]}
+        shown = self.talk([], "pr", "view", "12", "--comments")
         self.assertRegex(shown, r"\r\n\r\n  Why\r\n")
         self.assertIn("\r\n  It was slow.\r\n", shown)
+        self.assertIn("on src/a.py:42", shown)
+        self.assertIn("on src/a.py (old line 7)", shown)
         self.assertNotIn("\x1b[2J", shown)
         self.assertIn(text.split("\x1b")[0], self.bb("pr", "view", "12").stdout)
 
@@ -771,6 +781,12 @@ class Pulls(Work):
         self.assertEqual(self.body(), {"description": "new body", "title": "Fix the cart", "reviewers": [{"uuid": "{ana}"}, {"uuid": "{bo}"}]})
         self.bb("pr", "edit", "12", "-t", "T", "-B", "dev", "--remove-reviewer", "@me")
         self.assertEqual(self.body(), {"title": "T", "destination": {"branch": {"name": "dev"}}, "reviewers": [{"uuid": "{bo}"}]})
+        bad = self.bb("pr", "edit", "12", code=1).stderr
+        self.assertIn("--add-reviewer", bad)
+        self.assertNotIn("--assignee", bad)
+        self.answers["GET", PULLS] = {"values": []}
+        self.answers["GET", "/workspaces/acme/members"] = {"values": [{"user": ANA}, {"user": BO}]}
+        self.assertIn("isn't a member of acme", self.bb("pr", "create", "-H", "topic", "-t", "T", "-b", "B", "--reviewer", "ghost", "--dry-run", code=1).stderr)
 
     def test_ready(self):
         self.assertIn('is already "ready for review"', self.bb("pr", "ready", "12").stderr)
@@ -894,6 +910,8 @@ class Pulls(Work):
         self.assertEqual(self.git("config", "branch.theirs.remote"), "https://bitbucket.org/bo/shop.git")
         self.answers["GET", f"{PULLS}/12"] = pull(head="--upload-pack=evil")
         self.assertIn("invalid branch name", self.bb("pr", "checkout", "12", code=1).stderr)
+        self.answers["GET", f"{PULLS}/12"] = pull()
+        self.assertIn("invalid branch name", self.bb("pr", "checkout", "12", "-b", "-evil", code=1).stderr)
 
     def test_missing_commands_say_what_to_do(self):
         for command in ("reopen", "revert", "update-branch", "lock"):
@@ -1449,6 +1467,9 @@ class Issues(Jira):
         self.assertEqual(self.sent("PUT", "issue/SHOP-12")[-1], {"fields": {"assignee": None}})
         self.assertEqual(self.last()["path"], f"{JIRA}/issueLink/77")
         self.assertIn("field to edit flag required", self.bb("issue", "edit", "12", code=1).stderr)
+        puts = len(self.sent("PUT", "issue/SHOP-12"))
+        self.assertIn("invalid issue format", self.bb("issue", "edit", "12", "-t", "New", "--add-blocked-by", "bad key!", code=1).stderr)
+        self.assertEqual(len(self.sent("PUT", "issue/SHOP-12")), puts, "a bad link key changes nothing")
 
     def test_close_follows_the_workflow(self):
         ways = {"transitions": [way(1, "In Progress", "indeterminate"), way(2, "Cancelled", "done"), way(3, "Done", "done", ["Won't Do", "Fixed"])]}
@@ -1499,6 +1520,9 @@ class Issues(Jira):
         self.assertEqual(self.body(), {"name": "SHOP-12-cart-it-s-broken", "target": {"hash": FULL}})
         self.assertIn("no linked branches", self.bb("issue", "develop", "12", "--list", code=1).stderr)
         self.assertIn("has to contain SHOP-12", self.bb("issue", "develop", "12", "-n", "fix", code=1).stderr)
+        self.assertIn("invalid branch name", self.bb("issue", "develop", "12", "-n", "-SHOP-12", code=1).stderr)
+        self.jira("GET", "issue/SHOP-12", issue(summary="!!!"))
+        self.assertEqual(self.bb("issue", "develop", "12").stdout, "bitbucket.org/acme/shop/branch/SHOP-12\n")
         self.answers["GET", branches] = {"values": [{"name": "fix/shop-12"}]}
         self.assertEqual(self.bb("issue", "develop", "12", "--list").stdout, "fix/shop-12\thttps://bitbucket.org/acme/shop/branch/fix/shop-12\n")
 
@@ -1780,9 +1804,17 @@ class Workflow(Jira):
         closed = {"id": 40, "name": "Sprint 3", "state": "closed"}
         def search(seen):
             jql = json.loads(seen["body"])["jql"]
-            left = [s for s in self.sprints if str(s["id"]) not in jql.partition("NOT IN")[2] and (s["state"] == "active" or "futureSprints" in jql)]
+            pool = self.sprints + [closed]
+            wanted = {"active": "openSprints" in jql, "future": "futureSprints" in jql, "closed": "closedSprints" in jql}
+            left = [s for s in pool if str(s["id"]) not in jql.partition("NOT IN")[2] and wanted.get(s["state"])]
             return {"issues": [{"fields": {"customfield_10020": [closed, s]}} for s in left[:1]]}
         self.answers["POST", f"{root}search/jql"] = search
+        self.answers["GET", f"{root}field"] = [{"id": k, "name": v["name"], "schema": v["schema"]} for k, v in FORM.items()]
+        listed = self.bb("sprint", "list")
+        self.assertIn("Sprint 4", listed.stdout)
+        self.assertIn("Sprint 5", listed.stdout)
+        self.assertIn("only sprints that have issues are shown", listed.stderr)
+        self.assertIn("Sprint 3", self.bb("sprint", "list", "--state", "closed").stdout)
         for word, sprint in (("@current", 41), ("sprint 5", 42)):
             self.bb("issue", "edit", "12", "--sprint", word)
             self.assertEqual(changed(), {"fields": {"customfield_10020": sprint}})
@@ -2075,6 +2107,8 @@ class Others(Work):
         self.git("-c", "user.name=a", "-c", "user.email=a@example.com", "tag", "-a", "v3", "-m", "Faster", "-m", "Much.")
         self.bb("release", "create", "v3", "--notes-from-tag", "-n", "Hi")
         self.assertEqual(self.body()["message"], "v3\n\nHi\nFaster\n\nMuch.")
+        self.assertIn("does not exist locally", self.bb("release", "create", "v*", "--notes-from-tag", code=1).stderr)
+        self.assertIn("invalid tag name", self.bb("release", "create", "--", "-v1", code=1).stderr)
         self.assertIn("`--repo` is not supported", self.bb("release", "create", "v3", "--notes-from-tag", "-R", "acme/shop", code=1).stderr)
 
         self.answers["GET", f"{REPO}/refs/tags"] = {"values": []}

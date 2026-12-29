@@ -8,6 +8,7 @@ pub fn checkout(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if head.starts_with("-") { fail bb.stop("invalid branch name: ${bb.text.quoted(head)}") }
     let from = pull.head_repo() ?? fail bb.stop("the repository that pull request ${pull.label()} came from was deleted")
     let local = call.text("branch") ?? head.clone()
+    if local.is_empty() || local.starts_with("-") { fail bb.misuse("invalid branch name: ${bb.text.quoted(local)}") }
     let remote = ""
     for known in bb.repo.remotes()? {
         if remote.is_empty() && known.repo.full_name().lower() == from.full_name().lower() { remote = known.name.clone() }

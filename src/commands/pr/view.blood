@@ -73,11 +73,23 @@ priv fn show_for_people(mut pull: bb.pulls.PullRequest, with_comments: bool) nee
 }
 
 priv fn remark(comment: std.json.Value) -> bb.commands.talk.Remark {
+    let path = bb.json.text_at(comment, "inline.path")
+    let to = bb.json.text_at(comment, "inline.to")
+    let from = bb.json.text_at(comment, "inline.from")
+    let file = if path.is_empty() {
+        ""
+    } else if !to.is_empty() {
+        "$path:$to"
+    } else if !from.is_empty() {
+        "$path (old line $from)"
+    } else {
+        path
+    }
     bb.commands.talk.Remark {
         author: bb.pulls.login_of(bb.json.value_at(comment, "user")),
         created_on: bb.json.text_at(comment, "created_on"),
         is_edited: bb.pulls.is_edited(comment),
-        file: bb.json.text_at(comment, "inline.path"),
+        file,
         text: bb.json.text_at(comment, "content.raw"),
     }
 }

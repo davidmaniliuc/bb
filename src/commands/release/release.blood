@@ -163,6 +163,7 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let files = readable(if call.args.is_empty() { [] } else { call.args.slice(1, call.args.len()) })?
     let tag = if call.args.is_empty() { bb.platform.ask("Tag name", "")? } else { call.args[0].clone() }
     if tag.trim().is_empty() { fail bb.stop("a release needs a tag") }
+    if tag.starts_with("-") { fail bb.misuse("invalid tag name: ${bb.text.quoted(tag)}") }
     let notes = call.text("notes") ?? if call.text("notes-file") is .Some(path) { bb.platform.read_text_file(path)? } else { "" }
     let repo = bb.repo.base_repo(call)?
     if call.on("fail-on-no-commits") {
@@ -181,8 +182,10 @@ pub fn create(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         old.clone()
     } else {
         if call.on("notes-from-tag") {
-            let own = bb.platform.git(["tag", "--list", tag.clone(), "--format=%(contents)"])?
-            if own.is_empty() { fail bb.stop("cannot generate release notes from tag $tag as it does not exist locally") }
+            if !bb.platform.git_succeeds(["show-ref", "--verify", "--quiet", "refs/tags/$tag"])? {
+                fail bb.stop("cannot generate release notes from tag $tag as it does not exist locally")
+            }
+            let own = bb.platform.git(["tag", "--list", "--format=%(contents)", "--", tag.clone()])?
             // A signature would only be noise in the notes.
             own = bb.text.cut(own, "-----BEGIN ").0.trim()
             notes = if notes.is_empty() { own } else { "$notes\n$own" }

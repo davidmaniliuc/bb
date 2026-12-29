@@ -16,6 +16,7 @@ pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let assignees = call.list("assignee")
     if assignees.len() > 1 { fail bb.stop("a Jira issue has one assignee, not ${assignees.len()}") }
     // Everything named by a flag is looked up first, so a wrong name leaves nothing half made.
+    let assignee_id = if assignees.is_empty() { "" } else { site.find_person(assignees[0])? }
     let parent: Option<bb.jira.Issue> = if call.text("parent") is .Some(text) { .Some(site.load(project.issue_key(text)?)?) } else { .None }
     let blockers = [project.issue_key(text)? for text in call.list("blocked-by")]
     let ties = project.read_ties(call.all("link"))?
@@ -30,7 +31,7 @@ pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if title.trim().is_empty() { fail bb.stop("title can't be blank") }
     let text = body ?? if bb.platform.confirm(if typed.body.is_empty() { "Write a description?" } else { "Edit the description?" }, false)? { bb.platform.edit_text(typed.body)? } else { typed.body.clone() }
     if asking && bb.platform.choose("What's next?", ["Submit", "Cancel"])? == 1 { fail bb.silent(bb.EXIT_CANCEL) }
-    let made = try { submit(call, project, title, text, kind, assignees, extra, parent)? } catch {
+    let made = try { submit(call, project, title, text, kind, assignee_id, extra, parent)? } catch {
         e => {
             if asking || call.on("editor") { bb.commands.talk.save_typed("issue", call, title, text) }
             fail e
@@ -44,7 +45,7 @@ pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let _ = made.attach(files)?
 }
 
-priv fn submit(call: bb.cli.Call, project: bb.jira.Project, title: str, text: str, kind: str, assignees: Vec<str>, extra: Vec<(str, std.json.Value)>, parent: Option<bb.jira.Issue>) -> bb.jira.Issue needs { bb.System } fails { bb.Stop } {
+priv fn submit(call: bb.cli.Call, project: bb.jira.Project, title: str, text: str, kind: str, assignee_id: str, extra: Vec<(str, std.json.Value)>, parent: Option<bb.jira.Issue>) -> bb.jira.Issue needs { bb.System } fails { bb.Stop } {
     let site = project.site.clone()
     let fields: Vec<(str, std.json.Value)> = [
         ("project", bb.json.object([("key", bb.json.string(project.key))])),
@@ -52,7 +53,7 @@ priv fn submit(call: bb.cli.Call, project: bb.jira.Project, title: str, text: st
         ("issuetype", bb.json.object([("name", bb.json.string(kind))])),
     ]
     if !text.is_empty() { fields.push(("description", bb.json.string(text))) }
-    if !assignees.is_empty() { fields.push(("assignee", person(site.find_person(assignees[0])?))) }
+    if !assignee_id.is_empty() { fields.push(("assignee", person(assignee_id))) }
     let labels = call.list("label")
     if !labels.is_empty() { fields.push(("labels", bb.json.array([bb.json.string(label) for label in labels]))) }
     if call.text("milestone") is .Some(name) { fields.push(("fixVersions", bb.json.array([bb.json.object([("name", bb.json.string(name))])]))) }
@@ -105,11 +106,19 @@ pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     for label in call.list("remove-label") { labels.push(bb.json.object([("remove", bb.json.string(label))])) }
     let ties = project.read_ties(call.all("add-link"))?
     let files = bb.jira.files_to_attach(call.all("attach"))?
+    let add_blocked_by = [project.issue_key(other)? for other in call.list("add-blocked-by")]
+    let add_blocking = [project.issue_key(other)? for other in call.list("add-blocking")]
+    let remove_blocked_by = [project.issue_key(other)? for other in call.list("remove-blocked-by")]
+    let remove_blocking = [project.issue_key(other)? for other in call.list("remove-blocking")]
+    let add_sub_issues = [project.issue_key(other)? for other in call.list("add-sub-issue")]
+    let remove_sub_issues = [project.issue_key(other)? for other in call.list("remove-sub-issue")]
+    let remove_links = [project.issue_key(other)? for other in call.list("remove-link")]
     let (watching, leaving): (Vec<str>, Vec<str>) = ([], [])
     for who in call.list("add-watcher") { watching.push(site.find_person(who)?) }
     for who in call.list("remove-watcher") { leaving.push(site.find_person(who)?) }
-    for text in call.args {
-        let issue = site.load(project.issue_key(text)?)?
+    let target_keys = [project.issue_key(text)? for text in call.args]
+    for key in target_keys {
+        let issue = site.load(key)?
         // Looked up first, so that a status out of reach changes nothing.
         let way: Option<std.json.Value> = if call.text("status") is .Some(name) { issue.way_to(name)? } else { .None }
         let own = fields.clone()
@@ -121,14 +130,14 @@ pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         if !own.is_empty() { request.push(("fields", bb.json.object(own))) }
         if !labels.is_empty() { request.push(("update", bb.json.object([("labels", bb.json.array(labels))]))) }
         if !request.is_empty() { let _ = site.call("PUT", issue.path(), .Some(bb.json.object(request)))? }
-        for other in call.list("add-blocked-by") { site.link("Blocks", project.issue_key(other)?, issue.key())? }
-        for other in call.list("add-blocking") { site.link("Blocks", issue.key(), project.issue_key(other)?)? }
-        for other in call.list("remove-blocked-by") { unlink(issue, project.issue_key(other)?, true)? }
-        for other in call.list("remove-blocking") { unlink(issue, project.issue_key(other)?, false)? }
-        for other in call.list("add-sub-issue") { set_parent(site, project.issue_key(other)?, bb.json.object([("key", bb.json.string(issue.key()))]))? }
-        for other in call.list("remove-sub-issue") { set_parent(site, project.issue_key(other)?, .Null)? }
+        for other in add_blocked_by { site.link("Blocks", other, issue.key())? }
+        for other in add_blocking { site.link("Blocks", issue.key(), other)? }
+        for other in remove_blocked_by { unlink(issue, other, true)? }
+        for other in remove_blocking { unlink(issue, other, false)? }
+        for other in add_sub_issues { set_parent(site, other, bb.json.object([("key", bb.json.string(issue.key()))]))? }
+        for other in remove_sub_issues { set_parent(site, other, .Null)? }
         for tie in ties { issue.tie(tie)? }
-        for other in call.list("remove-link") { cut_links(issue, project.issue_key(other)?)? }
+        for other in remove_links { cut_links(issue, other)? }
         for id in watching { let _ = site.call("POST", "${issue.path()}/watchers", .Some(bb.json.string(id)))? }
         for id in leaving { let _ = site.call("DELETE", bb.api.with_query("${issue.path()}/watchers", [("accountId", id.clone())]), .None)? }
         let _ = issue.attach(files)?

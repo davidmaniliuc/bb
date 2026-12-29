@@ -64,11 +64,16 @@ pub fn Project.sprints(p: Project, states: str) -> Vec<Sprint> needs { bb.System
     out
 }
 
-/// The open sprints that the project's issues are in, read from their field `field`. It needs no
-/// access to boards, but can't see an empty sprint.
-priv fn Project.sprints_of_issues(p: Project, field: Field, is_current: bool) -> Vec<Sprint> needs { bb.System } fails { bb.Stop } {
+/// The sprints in `states` (`active`, `future`, `closed`) that the project's issues are in,
+/// read from their field `field`. It needs no access to boards, but can't see an empty sprint.
+priv fn Project.sprints_of_issues(p: Project, field: Field, states: Vec<str>) -> Vec<Sprint> needs { bb.System } fails { bb.Stop } {
+    let clauses: Vec<str> = []
+    if states.contains("active") { clauses.push("sprint IN openSprints()") }
+    if states.contains("future") { clauses.push("sprint IN futureSprints()") }
+    if states.contains("closed") { clauses.push("sprint IN closedSprints()") }
+    if clauses.is_empty() { return [] }
+    let kinds = if clauses.len() == 1 { clauses[0].clone() } else { "(${std.text.join(clauses, " OR ")})" }
     let out: Vec<Sprint> = []
-    let kinds = if is_current { "sprint IN openSprints()" } else { "(sprint IN openSprints() OR sprint IN futureSprints())" }
     loop {
         // Asking again without the known ones finds the sprints that a full page hid.
         let others = if out.is_empty() { "" } else { " AND sprint NOT IN (${std.text.join(["${s.id}" for s in out], ", ")})" }
@@ -81,12 +86,17 @@ priv fn Project.sprints_of_issues(p: Project, field: Field, is_current: bool) ->
         for issue in bb.json.list_at(p.site.call("POST", "search/jql", .Some(request))?, "issues") {
             for data in bb.json.list_at(issue, "fields.${field.id}") {
                 let sprint = read_sprint(data, "")
-                let is_wanted = sprint.state == "active" || sprint.state == "future" && !is_current
-                if is_wanted && !out.any({ s => s.id == sprint.id }) { out.push(sprint) }
+                if states.contains(sprint.state) && !out.any({ s => s.id == sprint.id }) { out.push(sprint) }
             }
         }
         if out.len() == known { return out }
     }
+}
+
+/// The sprints in `states` (`active,future`) read from issues when Jira refuses access to boards.
+pub fn Project.sprints_from_issues(p: Project, states: str) -> Vec<Sprint> needs { bb.System } fails { bb.Stop } {
+    let .Some(field) = field_named(p.site.fields()?, "sprint") else { return [] }
+    p.sprints_of_issues(field, bb.text.comma_list(states))?
 }
 
 /// The ID of the sprint a person means: `@current`, its name or its ID. An ID needs no look-up,
@@ -100,7 +110,7 @@ pub fn Project.sprint_id(p: Project, field: Field, text: str) -> u64 needs { bb.
         e => {
             if e.code != bb.EXIT_AUTH && !e.message.contains("HTTP 403") { fail e }
             refusal = .Some(e.clone())
-            p.sprints_of_issues(field, is_current) catch { _ => [] }
+            p.sprints_of_issues(field, if is_current { ["active"] } else { ["active", "future"] }) catch { _ => [] }
         },
     }
     let found = [s.clone() for s in all if is_current || s.name.lower() == word.lower()]

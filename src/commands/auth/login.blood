@@ -4,11 +4,15 @@ namespace bb.commands.auth
 priv struct Identity {
     user: str
     scopes: str
+    cloud_id: str = ""
 }
 
 /// Asks `host` who `who` is. A token without the scope to read its user is still a good one.
 priv fn identify(host: str, who: bb.account.Credential) -> Identity needs { bb.System } fails { bb.Stop } {
-    if host != bb.HOST { return Identity { user: bb.json.text_at(bb.jira.connect(host, who)?.me()?, "displayName"), scopes: "" } }
+    if host != bb.HOST {
+        let site = bb.jira.connect(host, who)?
+        return Identity { user: bb.json.text_at(site.me()?, "displayName"), scopes: "", cloud_id: site.cloud_id }
+    }
     let response = bb.api.send(bb.api.Request { url: bb.api.url("user")? }, who)?
     let scopes = response.header("x-oauth-scopes") ?? ""
     if response.status == 403 { return Identity { user: "", scopes } }
@@ -111,7 +115,7 @@ priv fn log_in(call: bb.cli.Call, host: str, prompting: bool, email: str) -> str
         }
         secret = who.token.clone()
     }
-    if is_jira { account.cloud_id = bb.jira.connect(host, who)?.cloud_id.clone() }
+    if is_jira { account.cloud_id = identity.cloud_id.clone() }
     account.access_token = who.email.is_empty()
     account.name = if !who.email.is_empty() { who.email.clone() } else if identity.user.is_empty() { account.git_user() } else { identity.user.clone() }
     if call.on("insecure-storage") || bb.secrets.store_name().is_none() {

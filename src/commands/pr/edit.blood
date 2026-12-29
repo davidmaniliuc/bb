@@ -3,7 +3,7 @@ namespace bb.commands.pr
 pub fn edit(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let is_asked = ["title", "body", "body-file", "base", "add-reviewer", "remove-reviewer"].any({ flag => call.given(flag) })
     if !is_asked && !bb.platform.can_prompt() {
-        fail bb.misuse("--title, --body, --reviewer, --assignee, --label, --project, or --milestone required when not running interactively")
+        fail bb.misuse("--title, --body, --body-file, --base, --add-reviewer, or --remove-reviewer required when not running interactively")
     }
     let pull = bb.pulls.find(call)?
     if pull.state() != "OPEN" { fail bb.stop("pull request ${pull.label()} is ${pull.state().lower()}, and Bitbucket only lets open ones change") }

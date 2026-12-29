@@ -30,6 +30,8 @@ pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if already_open(repo, source, base)? is .Some(pull) {
         fail bb.stop("a pull request for branch ${bb.text.quoted(source.branch)} into branch ${bb.text.quoted(base)} already exists:\n${pull.web_url()}")
     }
+    let reviewers = call.list("reviewer")
+    let reviewer_ids = if reviewers.is_empty() { [] } else { bb.pulls.find_people(repo.workspace, reviewers)? }
     let is_draft = call.on("draft")
     if std.sys.Stdio.is_tty(1) && !call.on("dry-run") {
         let kind = if is_draft { "draft pull request" } else { "pull request" }
@@ -37,7 +39,6 @@ pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     }
     let (title, body) = words(call, repo, source, base, typed)?
     if title.trim().is_empty() { fail bb.stop("pull request title must not be blank") }
-    let reviewers = call.list("reviewer")
     if call.on("dry-run") { return show_dry_run(call, title, body, base, source.branch, reviewers)? }
     if is_asking(call) {
         let choices: Vec<str> = if is_draft { ["Submit as draft", "Continue in browser", "Cancel"] } else { ["Submit", "Submit as draft", "Continue in browser", "Cancel"] }
@@ -48,7 +49,7 @@ pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
             _ => {},
         }
     }
-    let made = try { submit(call, repo, source, base, title, body, is_draft)? } catch {
+    let made = try { submit(call, repo, source, base, title, body, is_draft, reviewer_ids)? } catch {
         e => {
             if is_asking(call) || call.on("editor") { bb.commands.talk.save_typed("pr", call, title, body) }
             fail e
@@ -57,7 +58,7 @@ pub fn create(asked: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     bb.platform.print("${made.web_url()}\n")?
 }
 
-priv fn submit(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str, title: str, body: str, is_draft: bool) -> bb.pulls.PullRequest needs { bb.System } fails { bb.Stop } {
+priv fn submit(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str, title: str, body: str, is_draft: bool, reviewer_ids: Vec<str>) -> bb.pulls.PullRequest needs { bb.System } fails { bb.Stop } {
     let origin: Vec<(str, std.json.Value)> = [("branch", bb.json.object([("name", bb.json.string(source.branch))]))]
     if source.repo != repo { origin.push(("repository", bb.json.object([("full_name", bb.json.string(source.repo.full_name()))]))) }
     let request: Vec<(str, std.json.Value)> = [
@@ -68,8 +69,7 @@ priv fn submit(call: bb.cli.Call, repo: bb.repo.Repo, source: Source, base: str,
         ("draft", bb.json.boolean(is_draft)),
     ]
     if call.on("close-source-branch") { request.push(("close_source_branch", bb.json.boolean(true))) }
-    let reviewers = call.list("reviewer")
-    if !reviewers.is_empty() { request.push(("reviewers", bb.pulls.people(bb.pulls.find_people(repo.workspace, reviewers)?))) }
+    if !reviewer_ids.is_empty() { request.push(("reviewers", bb.pulls.people(reviewer_ids))) }
     bb.pulls.PullRequest { data: bb.api.call("POST", "${repo.api_path()}/pullrequests", .Some(bb.json.object(request)))?, repo: repo.clone() }
 }
 

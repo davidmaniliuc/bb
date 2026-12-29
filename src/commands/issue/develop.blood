@@ -26,7 +26,9 @@ pub fn develop(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         for name in linked { table.rows.push([bb.output.Cell { text: name.clone(), style: "36" }, bb.output.plain("${repo.web_url()}/branch/$name")]) }
         return bb.output.print_table(table)?
     }
-    let name = call.text("name") ?? "${issue.key()}-${slug(issue.title())}"
+    let suffix = slug(issue.title())
+    let name = call.text("name") ?? if suffix.is_empty() { issue.key() } else { "${issue.key()}-$suffix" }
+    if name.starts_with("-") { fail bb.misuse("invalid branch name: ${bb.text.quoted(name)}") }
     if !names(name, issue.key()) { fail bb.stop("Jira finds an issue's branches by its key, so the name has to contain ${issue.key()}") }
     if linked.contains(name) {
         std.sys.Stdio.eprintln("Using existing linked branch ${bb.text.quoted(name)}")

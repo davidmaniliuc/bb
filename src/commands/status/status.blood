@@ -15,7 +15,9 @@ pub fn show(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let reviews = section("Review Requests", pull_rows(to_review, excluded))
     let mentions = section("Mentions", .Err("Bitbucket can't search for mentions"))
     if !std.sys.Stdio.is_tty(1) { return bb.platform.print(std.text.join([part.render(.None, bb.platform.color_on(1)) for part in [issues, pulls, reviews, mentions]], "\n"))? }
-    let half = bb.platform.terminal_width() / 2 - 2
+    let width = bb.platform.terminal_width()
+    if width < 20 { return bb.platform.print(std.text.join([part.render(.Some(width), bb.platform.color_on(1)) for part in [issues, pulls, reviews, mentions]], "\n"))? }
+    let half = width / 2 - 2
     bb.platform.print("${side_by_side(issues, pulls, half)}\n${side_by_side(reviews, mentions, half)}\n")?
 }
 

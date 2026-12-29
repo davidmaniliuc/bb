@@ -46,20 +46,17 @@ pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if host != bb.HOST && !bb.jira.is_site(host) { fail bb.stop("bb works with ${bb.HOST} and with Jira sites, such as acme.atlassian.net, not $host") }
     let jira: Option<bb.jira.Site> = if host == bb.HOST { .None } else { .Some(bb.jira.site_at(host)?) }
     let paginate = call.on("paginate")
+    let kept_for: u64 = if call.text("cache") is .Some(text) { read_duration(text)? } else { 0 }
+    let fields = read_fields(call)?
     let method = (call.text("method") ?? "GET").upper()
+    if !call.given("method") && (fields.is_some() || call.given("input")) { method = "POST" }
+    if paginate && call.given("input") { fail bb.misuse("the `--paginate` option is not supported with `--input`") }
     if paginate && method != "GET" { fail bb.misuse("the `--paginate` option is not supported for non-GET requests") }
     if paginate && jira.is_some() { fail bb.stop("`--paginate` works with Bitbucket only; ask Jira for the next page with its own `startAt` or `nextPageToken`") }
-    if paginate && call.given("input") { fail bb.misuse("the `--paginate` option is not supported with `--input`") }
-    if call.on("slurp") {
-        if call.given("jq") || call.given("template") { fail bb.misuse("the `--slurp` option is not supported with `--jq` or `--template`") }
-        if !paginate { fail bb.misuse("`--paginate` required when passing `--slurp`") }
-    }
+    if call.on("slurp") && !paginate { fail bb.misuse("`--paginate` required when passing `--slurp`") }
     if [f.clone() for f in ["template", "jq", "silent", "verbose"] if call.given(f)].len() > 1 {
         fail bb.misuse("only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used")
     }
-    let kept_for: u64 = if call.text("cache") is .Some(text) { read_duration(text)? } else { 0 }
-    let fields = read_fields(call)?
-    if !call.given("method") && (fields.is_some() || call.given("input")) { method = "POST" }
     let endpoint = fill_placeholders(call.args[0])?
     let url = if jira is .Some(site) { site.any_url(endpoint)? } else { bb.api.url(endpoint)? }
     let request = bb.api.Request { method, url, headers: call.all("header") }
@@ -80,13 +77,22 @@ pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         request.headers.push("Content-Type: application/json")
     }
     let who = if jira is .Some(site) { site.who.clone() } else { bb.api.credential()? }
+    let slurp_together = call.on("slurp") && (call.given("jq") || call.given("template"))
+    let slurped: Vec<std.json.Value> = []
     let first = true
-    if call.on("slurp") { bb.platform.print("[")? }
+    if call.on("slurp") && !slurp_together { bb.platform.print("[")? }
     while true {
         let response = send_cached(request, who, kept_for)?
         if call.on("verbose") { show_exchange(request, who, response)? }
-        if call.on("slurp") && !first { bb.platform.print(",")? }
-        show_response(response, call, if jira.is_some() { bb.jira.error_text(response) } else { bb.api.error_text(response) })?
+        let problem = if jira.is_some() { bb.jira.error_text(response) } else { bb.api.error_text(response) }
+        if slurp_together {
+            if response.status >= 300 { show_response(response, call, problem)? }
+            if call.on("include") { show_headers(response)? }
+            if response.is_json() { slurped.push(response.json()) }
+        } else {
+            if call.on("slurp") && !first { bb.platform.print(",")? }
+            show_response(response, call, problem)?
+        }
         let next = if paginate && response.is_json() { next_page(response) } else { "" }
         if next.is_empty() { break }
         // `api_url` refuses a link that leaves the API, so the token can't follow it.
@@ -95,22 +101,33 @@ pub fn request(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         // Pages are JSON objects: a line break keeps them apart.
         if !call.on("slurp") && !call.given("jq") && !call.given("template") && !call.on("silent") { bb.platform.print("\n")? }
     }
-    if call.on("slurp") { bb.platform.print("]")? }
+    if slurp_together {
+        let array = bb.json.array(slurped)
+        if call.text("jq") is .Some(filter) {
+            bb.output.print_jq(std.json.encode<std.json.Value>(array), filter)?
+        } else if call.text("template") is .Some(template) {
+            bb.output.print_template(array, template)?
+        }
+    } else if call.on("slurp") {
+        bb.platform.print("]")?
+    }
 }
 
 priv fn next_page(response: bb.api.Response) -> str {
     bb.json.text_at(response.json(), "next")
 }
 
+priv fn show_headers(response: bb.api.Response) needs { std.sys.Stdio } fails { bb.Stop } {
+    let lines: Vec<str> = [response.status_line.clone()]
+    let headers: Vec<str> = ["${h.name}: ${h.value}" for h in response.headers]
+    headers.sort()
+    for line in headers { lines.push(line.clone()) }
+    bb.platform.print("${std.text.join(lines, "\r\n")}\r\n\r\n")?
+}
+
 /// Prints the answer, and fails with `problem` when it is an error.
 priv fn show_response(response: bb.api.Response, call: bb.cli.Call, problem: str) needs { bb.System } fails { bb.Stop } {
-    if call.on("include") {
-        let lines: Vec<str> = [response.status_line.clone()]
-        let headers: Vec<str> = ["${h.name}: ${h.value}" for h in response.headers]
-        headers.sort()
-        for line in headers { lines.push(line.clone()) }
-        bb.platform.print("${std.text.join(lines, "\r\n")}\r\n\r\n")?
-    }
+    if call.on("include") { show_headers(response)? }
     let ok = response.status < 300
     let text = if response.is_json() { std.text.from_utf8_lossy(response.body.view_of()) } else { "" }
     if response.body.is_empty() || call.on("silent") {
