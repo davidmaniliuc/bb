@@ -239,7 +239,7 @@ priv fn commit(entry: std.json.Value) -> std.json.Value {
 }
 
 priv fn comment(p: PullRequest, entry: std.json.Value, mine: str) -> std.json.Value {
-    bb.json.object([
+    let members: Vec<(str, std.json.Value)> = [
         ("id", bb.json.string(bb.json.text_at(entry, "id"))),
         ("author", bb.json.object([("login", bb.json.string(login_of(bb.json.value_at(entry, "user"))))])),
         ("authorAssociation", bb.json.string("NONE")),
@@ -251,7 +251,16 @@ priv fn comment(p: PullRequest, entry: std.json.Value, mine: str) -> std.json.Va
         ("reactionGroups", bb.json.array([])),
         ("url", bb.json.string(comment_url(p, entry))),
         ("viewerDidAuthor", bb.json.boolean(bb.json.text_at(entry, "user.uuid") == mine)),
-    ])
+    ]
+    let path = bb.json.text_at(entry, "inline.path")
+    if !path.is_empty() {
+        members.push(("path", bb.json.string(path)))
+        let to = bb.json.value_at(entry, "inline.to")
+        if !(to is .Null) { members.push(("line", to)) }
+        let from = bb.json.value_at(entry, "inline.from")
+        if !(from is .Null) { members.push(("originalLine", from)) }
+    }
+    bb.json.object(members)
 }
 
 pub fn is_edited(comment: std.json.Value) -> bool {

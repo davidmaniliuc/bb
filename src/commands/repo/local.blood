@@ -52,6 +52,7 @@ pub fn sync(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     }
     if remote.is_empty() { fail bb.stop("can't find corresponding remote for ${from.full_name()}") }
     let branch = call.text("branch") ?? bb.json.text_at(bb.repo.details(from)?, "mainbranch.name")
+    if branch.is_empty() || branch.starts_with("-") { fail bb.misuse("invalid branch name: ${bb.text.quoted(branch)}") }
     bb.platform.git_attached(["fetch", remote, "refs/heads/$branch"])?
     let tip = bb.platform.git(["rev-parse", "FETCH_HEAD"])?
     let local = "refs/heads/$branch"

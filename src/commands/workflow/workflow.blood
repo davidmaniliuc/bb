@@ -81,7 +81,9 @@ pub fn run(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     let ref = call.text("ref") ?? bb.json.text_at(bb.repo.details(repo)?, "mainbranch.name")
     let d = chosen(call, repo, ref)?
     if d.kind == "pull-requests" { fail bb.stop("${d.name()} runs for pull requests; push to one to start it") }
-    let branch = bb.api.send_json("GET", "${repo.api_path()}/refs/branches/${bb.api.escaped(ref)}", .None)?
+    let branch_path = "${repo.api_path()}/refs/branches/${bb.api.escaped(ref)}"
+    let branch = bb.api.send_json("GET", branch_path, .None)?
+    if branch.status != 404 { bb.api.check_status(branch, bb.api.url(branch_path)?)? }
     let selector: Vec<(str, std.json.Value)> = [("type", bb.json.string(d.kind))]
     if d.kind != "default" { selector.push(("pattern", bb.json.string(d.pattern))) }
     let request: Vec<(str, std.json.Value)> = [("target", bb.json.object([

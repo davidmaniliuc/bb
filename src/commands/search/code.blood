@@ -152,6 +152,9 @@ priv fn Hit.fragments(h: Hit) -> Vec<Fragment> {
             start += line.len() + 1
             number += 1
         }
+        fragment.ranges.sort_by({ a, b =>
+            if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal }
+        })
         out.push(fragment)
     }
     out

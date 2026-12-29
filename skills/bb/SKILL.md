@@ -35,11 +35,11 @@ bb pr merge 12 --squash --delete-branch
 Push the branch before `bb pr create`. Pass `--title` and `--body` (or `--fill`): without a terminal bb can't ask.
 `bb pr merge` needs one of `--merge`, `--squash` or `--rebase`. Merging, declining and deleting change things for others, so do them only when asked.
 
-`--path` and `--line` comment on a line of the diff, and `--old-line` on one that was removed. To read such comments, use the API:
+`--path` and `--line` comment on a line of the diff, and `--old-line` on one that was removed. Inline comments include `path`, `line` and `originalLine` in `--json comments`:
 
 ```sh
 bb pr comment 12 --path src/cart.py --line 42 --body "Off by one"
-bb api repositories/{workspace}/{repo}/pullrequests/12/comments --paginate --jq '.values[] | select(.inline) | {path: .inline.path, line: .inline.to, text: .content.raw}'
+bb pr view 12 --json comments --jq '.comments[] | select(.path) | {path, line, originalLine, body}'
 ```
 
 ## Pipelines

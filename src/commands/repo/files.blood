@@ -60,8 +60,12 @@ pub fn read_dir(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } 
     let commit = bb.repo.resolve_ref(repo, call.text("ref") ?? "")?
     let place = repo.source_path(commit, path)
     let first = bb.api.call("GET", "$place${if place.ends_with("/") { "" } else { "/" }}?pagelen=100", .None)?
-    if bb.json.value_at(first, "values") is .Null { fail bb.stop("$path is a file; use `bb repo read-file`") }
-    let entries = [read_entry(data) for data in bb.api.pages("$place${if place.ends_with("/") { "" } else { "/" }}?pagelen=100", 1000000)?.items]
+    if !(bb.json.value_at(first, "values") is .List(_)) { fail bb.stop("$path is a file; use `bb repo read-file`") }
+    let entries = [read_entry(data) for data in bb.json.list_at(first, "values")]
+    let next = bb.json.text_at(first, "next")
+    if !next.is_empty() {
+        for data in bb.api.pages(next, 1000000)?.items { entries.push(read_entry(data)) }
+    }
     if wanted is .Some(fields) {
         let shown = [bb.json.object([(name.clone(), entry.field(name)) for name in fields]) for entry in entries]
         return bb.output.print_json(bb.json.object([("entries", bb.json.array(shown)), ("gitSHA", bb.json.string("")), ("id", bb.json.string(""))]), call)?
@@ -95,7 +99,7 @@ pub fn read_file(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System }
     let ref = call.text("ref") ?? ""
     let commit = bb.repo.resolve_ref(repo, ref)?
     let response = read_source(repo, commit, path)?
-    if response.is_json() && !(bb.json.value_at(response.json(), "pagelen") is .Null) { fail bb.stop("$path is a directory; use `bb repo read-dir`") }
+    if is_directory_listing(response) { fail bb.stop("$path is a directory; use `bb repo read-dir`") }
     let content = response.body.view_of()
     let name = path.split("/")[path.split("/").len() - 1].clone()
     if wanted is .Some(fields) {
@@ -127,4 +131,13 @@ pub fn read_file(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System }
         fail bb.stop("file contains terminal escape sequences; use --allow-escape-sequences to read anyway")
     }
     bb.platform.print_bytes(content)?
+}
+
+/// Whether `response` is Bitbucket's JSON listing of a directory rather than a JSON file.
+priv fn is_directory_listing(response: bb.api.Response) -> bool {
+    if !response.is_json() { return false }
+    let data = response.json()
+    if bb.json.value_at(data, "pagelen") is .Null { return false }
+    let .List(items) = bb.json.value_at(data, "values") else { return false }
+    items.len() == 0 || bb.json.text_at(items[0], "type") is "commit_file" | "commit_directory"
 }

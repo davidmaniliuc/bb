@@ -29,6 +29,7 @@ pub fn clone(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         return
     }
     let name = call.text("upstream-remote-name") ?? "upstream"
+    if name.is_empty() || name.starts_with("-") { fail bb.misuse("invalid remote name: ${bb.text.quoted(name)}") }
     add_upstream(target, if name == "@owner" { parent.workspace.clone() } else { name }, parent, protocol)?
 }
 
@@ -49,7 +50,7 @@ pub fn fork(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if !is_here && call.given("remote") { fail bb.misuse("the `--remote` flag is unsupported when a repository argument is provided") }
     if (call.text("org") ?? "x").is_empty() { fail bb.misuse("--org cannot be blank") }
     let remote_name = call.text("remote-name") ?? "origin"
-    if remote_name.is_empty() { fail bb.misuse("--remote-name cannot be blank") }
+    if remote_name.is_empty() || remote_name.starts_with("-") { fail bb.misuse("invalid remote name: ${bb.text.quoted(remote_name)}") }
     let from = bb.repo.chosen(call)?
     let workspace = call.text("org") ?? bb.repo.own_workspace()?
     let request: Vec<(str, std.json.Value)> = [("workspace", bb.json.object([("slug", bb.json.string(workspace))]))]

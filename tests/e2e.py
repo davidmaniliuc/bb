@@ -7,6 +7,7 @@ Needs ./bb (`blood build bb.main -o ./bb`). Nothing leaves the machine and no re
 touched: each test has its own home folder, git configuration and, on macOS, keychain.
 """
 import base64
+import concurrent.futures
 import hashlib
 import http.server
 import json
@@ -145,7 +146,7 @@ class Case(unittest.TestCase):
         self.arguments.touch()
         if WINDOWS:
             return folder
-        for name in ("curl", "security", "git"):
+        for name in ("curl", "security", "secret-tool", "git"):
             if real := shutil.which(name):
                 spy = folder / name
                 spy.write_text(f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >>"{self.arguments}"\nexec "{real}" "$@"\n')
@@ -222,6 +223,45 @@ class Auth(Case):
         self.login()
         self.assertNotIn("secret", (self.home / "config/hosts.json").read_text(encoding="utf-8"))
         self.assertIn("(keyring)", self.bb("auth", "status").stdout)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "tests Linux secret-tool backend")
+    def test_linux_secret_service(self):
+        store = self.home / "secrets.json"
+        tool = self.home / "spies/secret-tool"
+        tool.write_text(
+            f"#!{sys.executable}\n"
+            f"import json, pathlib, sys\n"
+            f"pathlib.Path({str(self.arguments)!r}).open('a').write('secret-tool ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+            f"store = pathlib.Path({str(store)!r})\n"
+            f"if store.with_suffix('.down').exists():\n"
+            f"    sys.stderr.write('Cannot autolaunch D-Bus\\n'); sys.exit(1)\n"
+            f"data = json.loads(store.read_text()) if store.exists() else {{}}\n"
+            f"args = [a for a in sys.argv[1:] if not a.startswith('--')]\n"
+            f"cmd, pairs = args[0], dict(zip(args[1::2], args[2::2]))\n"
+            f"key = pairs.get('service', '') + '\\0' + pairs.get('account', '')\n"
+            f"if cmd == 'store':\n"
+            f"    data[key] = sys.stdin.read()\n"
+            f"    store.write_text(json.dumps(data))\n"
+            f"elif cmd == 'lookup':\n"
+            f"    if key not in data: sys.exit(1)\n"
+            f"    sys.stdout.write(data[key])\n"
+            f"elif cmd == 'clear':\n"
+            f"    data.pop(key, None)\n"
+            f"    store.write_text(json.dumps(data))\n",
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+        self.login()
+        self.assertNotIn("secret", (self.home / "config/hosts.json").read_text(encoding="utf-8"))
+        self.assertIn("(keyring)", self.bb("auth", "status").stdout)
+        self.assertEqual(self.bb("auth", "token").stdout, TOKEN + "\n")
+        self.bb("auth", "logout")
+        self.assertEqual(json.loads(store.read_text()), {})
+        self.assertNotIn(TOKEN, self.arguments.read_text())
+        # When no D-Bus daemon is reachable, bb falls back cleanly to hosts.json.
+        store.with_suffix(".down").touch()
+        self.login()
+        self.assertIn(TOKEN, (self.home / "config/hosts.json").read_text(encoding="utf-8"))
 
     @unittest.skipIf(WINDOWS, "the spies are shell scripts; the code under test is the same everywhere")
     def test_token_never_reaches_arguments(self):
@@ -642,6 +682,17 @@ class Pulls(Work):
         self.bb("pr", "comment", "12", "-b", "Why?", "--path", "src/a.py", "--old-line", "7")
         self.assertEqual(self.body()["inline"], {"path": "src/a.py", "from": 7})
         self.assertIn("need `--path`", self.bb("pr", "comment", "12", "-b", "x", "--line", "4", code=1).stderr)
+        self.answers["GET", f"{PULLS}/12/comments"] = {"values": [
+            {"id": 1, "content": {"raw": "General"}, "created_on": "2026-03-10T12:00:00+00:00", "user": ANA},
+            {"id": 2, "content": {"raw": "New line"}, "created_on": "2026-03-10T12:01:00+00:00", "user": ANA, "inline": {"path": "src/a.py", "to": 42}},
+            {"id": 3, "content": {"raw": "Old line"}, "created_on": "2026-03-10T12:02:00+00:00", "user": BO, "inline": {"path": "src/a.py", "from": 7}},
+        ]}
+        comments = json.loads(self.bb("pr", "view", "12", "--json", "comments").stdout)["comments"]
+        self.assertNotIn("path", comments[0])
+        self.assertEqual((comments[1]["path"], comments[1]["line"]), ("src/a.py", 42))
+        self.assertNotIn("originalLine", comments[1])
+        self.assertEqual((comments[2]["path"], comments[2]["originalLine"]), ("src/a.py", 7))
+        self.assertNotIn("line", comments[2])
 
     def quiet_pull(self):
         for path in ("commits", "comments", "statuses"):
@@ -970,12 +1021,15 @@ class Repos(Work):
             {"type": "commit_directory", "path": "lib/x"}, {"type": "commit_file", "path": "lib/run", "size": 9, "attributes": ["executable"]},
             {"type": "commit_file", "path": "lib/a b", "size": 3, "attributes": []}]}
         self.assertEqual(self.bb("repo", "read-dir", "lib").stdout, "dir\tx\t040000\t0\nfile\trun\t100755\t9\nfile\ta b\t100644\t3\n")
+        self.assertEqual(len([s for s in self.server.seen if s["path"] == f"{REPO}/src/{FULL}/lib/"]), 1, "first page isn't fetched twice")
         self.assertEqual(self.bb("repo", "read-dir", "lib", "--json", "name,type", "-q", ".entries[0].type").stdout, "dir\n")
 
     def test_read_file(self):
         path = ("GET", f"{REPO}/src/{FULL}/lib/a%20b")
         self.answers[path] = (200, b"hello\n", "text/plain")
         self.assertEqual(self.bb("repo", "read-file", "lib/a b").stdout, "hello\n")
+        self.answers["GET", f"{REPO}/src/{FULL}/cfg.json"] = (200, b'{"pagelen": 10, "values": [1]}', "application/json")
+        self.assertEqual(self.bb("repo", "read-file", "cfg.json").stdout, '{"pagelen": 10, "values": [1]}')
         self.assertEqual(json.loads(self.bb("repo", "read-file", "lib/a b", "--json", "content,size,name").stdout), {"content": "aGVsbG8K", "name": "a b", "size": 6})
         self.bb("repo", "read-file", "lib/a b", "-o", ".")
         self.assertEqual((self.repo / "a b").read_bytes(), b"hello\n")
@@ -1093,6 +1147,8 @@ class Repos(Work):
         self.git("reset", "-q", "--hard", old)
         self.bb("repo", "sync")
         self.assertEqual(self.git("rev-parse", "HEAD"), tip)
+        self.assertIn("invalid branch name", self.bb("repo", "sync", "-b", "-evil", code=1).stderr)
+        self.assertIn("invalid remote name", self.bb("repo", "fork", "--remote-name", "-evil", code=1).stderr)
         self.git("reset", "-q", "--hard", old)
         self.commit("Other")
         self.assertIn("diverging changes", self.bb("repo", "sync", code=1).stderr)
@@ -1258,6 +1314,8 @@ class Pipelines(Work):
         self.answers["GET", f"{REPO}/refs/tags/v1"] = {"target": {"hash": FULL}}
         self.bb("workflow", "run", "deploy", "--ref", "v1")
         self.assertEqual(self.body()["target"]["ref_type"], "tag")
+        self.answers["GET", f"{REPO}/refs/branches/main"] = (500, {"error": {"message": "Boom"}})
+        self.assertIn("Boom (HTTP 500)", self.bb("workflow", "run", "deploy", code=1).stderr)
 
     def test_workflow_switch(self):
         self.answers["PUT", f"{REPO}/pipelines_config"] = {"enabled": False}
@@ -1293,6 +1351,8 @@ class Pipelines(Work):
         self.assertIn("variable KEY was not found", self.bb("variable", "get", "KEY", code=1).stderr)
         self.bb("variable", "set", "REGION", "-b", "us")
         self.assertEqual((self.last()["method"], self.body()), ("PUT", {"key": "REGION", "value": "us", "secured": False}))
+        self.bb("variable", "set", "REGION", "-b", "", stdin="ignored\n")
+        self.assertEqual((self.last()["method"], self.body()), ("PUT", {"key": "REGION", "value": "", "secured": False}))
         self.assertIn("KEY is a secret", self.bb("variable", "set", "KEY", "-b", "x", code=1).stderr)
         self.bb("secret", "set", "NEW", stdin="s3cret\n")
         self.assertEqual((self.last()["method"], self.body()), ("POST", {"key": "NEW", "value": "s3cret", "secured": True}))
@@ -1980,6 +2040,10 @@ class Search(Jira):
         self.assertEqual(sent, {"query": {"search_term": "panic std::x", "filters": {"and": [{"attribute": "extension", "eq": "py"}, {"attribute": "path", "eq": "src"}]}}, "config": {"max_results": 30}})
         self.assertIn("Search is off", self.bb("search", "code", "panic", "--owner", "bee", code=1).stderr)
         self.assertIn("\x1b[30;43mpanic\x1b[0m(1)", self.bb("search", "code", "panic", "--owner", "acme", env={"CLICOLOR_FORCE": "1"}).stdout)
+        unsorted = self.found()
+        unsorted["matched_files"][0]["matched_chunks"][0]["matched_ranges"] = [[5, 6, 11], [5, 2, 3]]
+        self.answers["POST", "/workspaces/acme/codesearch"] = unsorted
+        self.assertIn("\x1b[30;43mé\x1b[0m = \x1b[30;43mpanic\x1b[0m(1)", self.bb("search", "code", "panic", "--owner", "acme", env={"CLICOLOR_FORCE": "1"}).stdout)
         self.assertIn("needs a word", self.bb("search", "code", "--language", "go", code=1).stderr)
 
     def test_code_reads_every_page_and_exports(self):
@@ -2474,5 +2538,85 @@ class Skill(Case):
             self.assertRegex(self.bb(name, "--help").stdout, rf"ALIASES\n  .*bb {alias}\b")
 
 
+def flatten_cases(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from flatten_cases(item)
+        else:
+            yield item
+
+
+class ParallelRunner(unittest.TextTestRunner):
+    """Runs isolated tests across worker threads; browser-login tests share port 8976."""
+
+    def run(self, test):
+        cases = list(flatten_cases(test))
+        jobs = int(os.environ.get("BB_E2E_JOBS") or min(8, os.cpu_count() or 4))
+        if jobs <= 1 or len(cases) <= 1 or self.failfast:
+            return super().run(test)
+        result = self._makeResult()
+        result.failfast = self.failfast
+        result.buffer = self.buffer
+        result.tb_locals = self.tb_locals
+        start = time.perf_counter()
+        result.startTestRun()
+        result_lock = threading.Lock()
+        browser_lock = threading.Lock()
+
+        def run_one(case):
+            local = unittest.TestResult()
+            if isinstance(case, Auth):
+                with browser_lock:
+                    case.run(local)
+            else:
+                case.run(local)
+            with result_lock:
+                result.testsRun += local.testsRun
+                result.errors.extend(local.errors)
+                result.failures.extend(local.failures)
+                result.skipped.extend(local.skipped)
+                result.expectedFailures.extend(local.expectedFailures)
+                result.unexpectedSuccesses.extend(local.unexpectedSuccesses)
+                if result.showAll:
+                    label = ("ERROR" if local.errors else "FAIL" if local.failures else f"skipped {local.skipped[0][1]!r}" if local.skipped else "ok")
+                    self.stream.writeln(f"{result.getDescription(case)} ... {label}")
+                elif result.dots:
+                    mark = "E" if local.errors else "F" if local.failures else "s" if local.skipped else "x" if local.expectedFailures else "u" if local.unexpectedSuccesses else "."
+                    self.stream.write(mark)
+                self.stream.flush()
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+                list(pool.map(run_one, cases))
+        finally:
+            result.stopTestRun()
+
+        taken = time.perf_counter() - start
+        if result.dots or result.showAll:
+            self.stream.writeln()
+        result.printErrors()
+        self.stream.writeln(result.separator2)
+        self.stream.writeln(f"Ran {result.testsRun} test{'s' if result.testsRun != 1 else ''} in {taken:.3f}s")
+        self.stream.writeln()
+        infos = []
+        if not result.wasSuccessful():
+            self.stream.write("FAILED")
+            if result.failures:
+                infos.append(f"failures={len(result.failures)}")
+            if result.errors:
+                infos.append(f"errors={len(result.errors)}")
+        else:
+            self.stream.write("OK")
+        if result.skipped:
+            infos.append(f"skipped={len(result.skipped)}")
+        if result.expectedFailures:
+            infos.append(f"expected failures={len(result.expectedFailures)}")
+        if result.unexpectedSuccesses:
+            infos.append(f"unexpected successes={len(result.unexpectedSuccesses)}")
+        self.stream.writeln(f" ({', '.join(infos)})" if infos else "")
+        self.stream.flush()
+        return result
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(testRunner=ParallelRunner)

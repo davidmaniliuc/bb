@@ -22,8 +22,7 @@ Go, forked from gh, is the fallback. The command mapping and API notes below app
 
 - **`bjq` as a library** works in-process, as a plain dependency (`package.blood`, `print_jq` in `src/output/json.blood`).
   `blood check` refuses bjq's own `main`, so check `src` only. No copy of bjq is needed.
-- **Token storage** is the macOS keychain. `security -i` reads its command from stdin, so the token never becomes an argument.
-  Elsewhere the token goes in `hosts.json`, readable only by its owner. The Linux secret service isn't supported yet.
+- **Token storage** is the macOS keychain (`security -i`, stdin so the token never becomes an argument), Windows Credential Manager (`native/credman.c`), or Linux's Secret Service (`secret-tool`, stdin) when a daemon is running. Elsewhere the token goes in `hosts.json`, readable only by its owner.
 - **`curl`** reads its whole configuration from stdin, credential included (`curl_config` in `src/api/http.blood`).
 - **The command tree** has its own parser. `cli.Spec` has other help pages and error messages than gh, and matching them was the point.
 

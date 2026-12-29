@@ -79,8 +79,7 @@ priv fn is_name(name: str) -> bool {
 }
 
 priv fn read_value(call: bb.cli.Call, is_secret: bool) -> str needs { bb.System } fails { bb.Stop } {
-    let body = call.text("body") ?? ""
-    if !body.is_empty() { return body }
+    if call.text("body") is .Some(body) { return body }
     if bb.platform.can_prompt() {
         return if is_secret { bb.platform.ask_secret("Paste your secret:")? } else { bb.platform.ask("Paste your variable", "")? }
     }
