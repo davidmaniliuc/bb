@@ -77,6 +77,7 @@ F		sprint	sprint	Put it in a sprint: its name, its ID or "@current"
 F		team	name	Set the team, by name or ID
 F		field	name=value	Set any other field by the name Jira shows
 F		no-attachments		Leave the attached files behind
+F		link-type	type	How the copy relates to the original, such as "relates to" (default "clones")
 F		no-link		Don't link the copy to the original
 C	issue artifact		TARGETED COMMANDS	bb issue artifact <command> [flags]	Work with the files attached to an issue
 C	issue artifact create		AVAILABLE COMMANDS	bb issue artifact create {<number> | <url>} <file>... [flags]	Attach files to an issue

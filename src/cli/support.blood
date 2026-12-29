@@ -74,7 +74,7 @@ priv fn ready_flags(path: str) -> Option<str> {
         "issue artifact delete" => .Some("yes"),
         "issue artifact download" => .Some("clobber,dir,output,skip-existing"),
         "issue artifact list" => .Some("jq,json,limit,template"),
-        "issue clone" => .Some("component,due-date,field,no-attachments,no-link,priority,sprint,team,title,to,type"),
+        "issue clone" => .Some("component,due-date,field,link-type,no-attachments,no-link,priority,sprint,team,title,to,type"),
         "issue worklog" => .Some("body"),
         "sprint list" => .Some("jq,json,state,template"),
         "issue close" => .Some("comment,duplicate-of,reason"),

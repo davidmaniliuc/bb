@@ -1734,6 +1734,17 @@ class Workflow(Jira):
         self.assertEqual(self.sent("POST", "issueLink"), [{"type": {"name": "Cloners"}, "inwardIssue": {"key": "SHOP-20"}, "outwardIssue": {"key": "SHOP-12"}}])
         self.assertRegex(self.last()["body"], r'filename="log.txt"[\s\S]*\r\n\r\nabc\r\n')
 
+    def test_clone_with_another_link(self):
+        self.jira("GET", "issue/SHOP-12", self.full(parent=None))
+        for word, ends in (("relates to", ("Relates", "SHOP-20", "SHOP-12")), ("is cloned by", ("Cloners", "SHOP-12", "SHOP-20"))):
+            self.bb("issue", "clone", "12", "--link-type", word)
+            link = self.sent("POST", "issueLink")[-1]
+            self.assertEqual((link["type"]["name"], link["inwardIssue"]["key"], link["outwardIssue"]["key"]), ends)
+        seen = len(self.server.seen)
+        self.assertIn("it has: relates to, clones / is cloned by", self.bb("issue", "clone", "12", "--link-type", "eats", code=1).stderr)
+        self.assertIn("specify only one of", self.bb("issue", "clone", "12", "--link-type", "relates to", "--no-link", code=1).stderr)
+        self.assertNotIn("POST", {s["method"] for s in self.server.seen[seen:]}, "no copy is left behind")
+
     def test_clone_without_its_sprint(self):
         self.jira("GET", "issue/SHOP-12", self.full(parent=None))
         self.answers["GET", "/jira/rest/agile/1.0/board"] = (403, {"errorMessages": ["No boards"]})

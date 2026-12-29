@@ -6,6 +6,7 @@ priv const OWN_FIELDS: str = "project,issuetype,summary,attachment,issuelinks,pa
 /// `bb issue clone`: the same issue again, in this project or in another one.
 pub fn clone(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
     if call.args.len() != 1 { fail bb.stop("accepts 1 arg(s), received ${call.args.len()}") }
+    if call.on("no-link") && call.given("link-type") { fail bb.misuse("specify only one of `--link-type` or `--no-link`") }
     let project = bb.jira.project(call)?
     let site = project.site.clone()
     let old = site.load_all(project.issue_key(call.args[0])?)?
@@ -49,7 +50,11 @@ pub fn clone(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
         }
     }
     for field in own { fields.push(field.clone()) }
-    let ties = if call.on("no-link") { [] } else { cloner(target, old)? }
+    let ties = if call.on("no-link") {
+        []
+    } else if call.text("link-type") is .Some(word) {
+        target.read_ties(["$word=${old.key()}"])?
+    } else { cloner(target, old)? }
     let made = bb.jira.Issue { site: site.clone(), data: make(site, fields, sprint)? }
     // The issue exists now, so its address comes out even if something after this fails.
     bb.platform.print("${made.web_url()}\n")?
