@@ -94,6 +94,22 @@ F	q	jq	expression	Filter JSON output using a jq expression
 F		json	fields	Output JSON with the specified fields
 F	t	template	string	Format JSON output using a Go template; see "bb help formatting"
 J	id,name,state,board,goal,startDate,endDate
+C	timer		ADDITIONAL COMMANDS	bb timer <command> [flags]	Track time spent on an issue
+F	R	repo	KEY	The project's key, for bare issue numbers
+C	timer start		AVAILABLE COMMANDS	bb timer start [<issue>] [flags]	Start a timer for an issue, or resume a paused one
+F		idle	duration	Auto-pause after this long without input, such as 15m (0 disables; default 15m)
+C	timer pause		AVAILABLE COMMANDS	bb timer pause [<issue>] [flags]	Pause the running timer
+C	timer stop		AVAILABLE COMMANDS	bb timer stop [<issue>] [flags]	Stop a timer and print the elapsed time without logging it to Jira
+F	q	jq	expression	Filter JSON output using a jq expression
+F		json	fields	Output JSON with the specified fields
+F	t	template	string	Format JSON output using a Go template; see "bb help formatting"
+J	issue,elapsedSeconds,duration,logDuration,pausedReason
+C	timer status		AVAILABLE COMMANDS	bb timer status [flags]	Show running and paused timers
+F	q	jq	expression	Filter JSON output using a jq expression
+F		json	fields	Output JSON with the specified fields
+F	t	template	string	Format JSON output using a Go template; see "bb help formatting"
+J	issue,state,elapsedSeconds,duration,pausedReason,idleTimeoutSeconds
+C	timer watch		HIDDEN	bb timer watch <id>	Watch for inactivity and sleep while a timer runs
 C	pr comment
 F		path	file	Comment on a line of this file in the diff
 F		line	number	The line in the new version of the file

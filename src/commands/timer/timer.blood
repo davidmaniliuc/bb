@@ -1,0 +1,551 @@
+/// `bb timer`: track time spent on a Jira issue, with automatic pause on inactivity or sleep.
+namespace bb.commands.timer
+
+const STORE_FILE: str = "timers.json"
+const DEFAULT_IDLE_SECONDS: u64 = 900
+const DEFAULT_POLL_MS: u64 = 30000
+const SLEEP_GAP_SECONDS: i64 = 120
+
+@derive(std.Json, std.Eq)
+pub struct TimerEntry {
+    issue: str
+    running: bool = false
+    elapsed_seconds: u64 = 0
+    started_at: i64 = 0
+    last_tick: i64 = 0
+    updated_at: i64 = 0
+    idle_seconds: u64 = 900
+    paused_reason: str = ""
+    watcher_pid: u64 = 0
+    run_id: str = ""
+}
+
+@derive(std.Json)
+pub struct TimerStore {
+    timers: Vec<TimerEntry> = []
+}
+
+priv enum WatchOutcome {
+    KeepGoing
+    AutoPaused
+}
+
+/// `bb timer start [<issue>] [--idle 15m]`: start a timer for an issue, or resume a paused one.
+pub fn start(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    let custom_idle: Option<u64> = if call.text("idle") is .Some(raw) { .Some(parse_duration(raw)?) } else { .None }
+    let requested: Option<str> = if call.args.len() == 1 { .Some(resolve_issue_key(call, call.args[0])?) } else { .None }
+
+    let store = load_store()?
+    let now = wall_secs()
+
+    // Stop watchers of running timers we are about to inspect/switch away from.
+    let target_issue = requested.clone() ?? ""
+    for entry in store.timers {
+        if entry.running && (target_issue.is_empty() || entry.issue != target_issue) {
+            // Only kill another issue's watcher before switching.
+            if !target_issue.is_empty() && entry.issue != target_issue { bb.platform.stop_process(entry.watcher_pid) }
+        }
+    }
+
+    store = load_store()?
+    let _ = reconcile_all(mut store, now)
+
+    // When no issue is named: keep running if one runs, else resume the most recently paused timer.
+    let issue = if requested is .Some(key) {
+        key
+    } else if running_index(store) is .Some(idx) {
+        if custom_idle is .Some(limit) {
+            store.timers[idx].idle_seconds = limit
+            save_store(store)?
+        }
+        ensure_watcher(mut store, idx)?
+        let entry = store.timers[idx]
+        bb.platform.done("Timer for ${entry.issue} is already running (${format_duration(elapsed_at(entry, now))})")
+        return
+    } else if latest_paused_index(store) is .Some(idx) {
+        store.timers[idx].issue.clone()
+    } else {
+        fail bb.stop("no paused timer to resume; pass an issue key, such as `bb timer start SHOP-12`")
+    }
+
+    // If the requested issue is already running, optionally update `--idle` and return cleanly.
+    if find_index(store, issue) is .Some(idx) && store.timers[idx].running {
+        if custom_idle is .Some(limit) {
+            store.timers[idx].idle_seconds = limit
+            save_store(store)?
+        }
+        ensure_watcher(mut store, idx)?
+        bb.platform.done("Timer for $issue is already running (${format_duration(elapsed_at(store.timers[idx], now))})")
+        return
+    }
+
+    // Auto-pause any other running timer.
+    for i in 0..store.timers.len() {
+        if store.timers[i].running && store.timers[i].issue != issue {
+            bb.platform.stop_process(store.timers[i].watcher_pid)
+            pause_entry(mut store.timers[i], now, "manual")
+            bb.platform.done("Paused ${store.timers[i].issue} at ${format_duration(store.timers[i].elapsed_seconds)}")
+        }
+    }
+
+    let run_id = new_run_id()
+    let resumed = false
+    let target_idx: u64 = 0
+    if find_index(store, issue) is .Some(idx) {
+        resumed = true
+        target_idx = idx
+        store.timers[idx].running = true
+        store.timers[idx].started_at = now
+        store.timers[idx].last_tick = now
+        store.timers[idx].updated_at = now
+        store.timers[idx].paused_reason = ""
+        store.timers[idx].watcher_pid = 0
+        store.timers[idx].run_id = run_id.clone()
+        if custom_idle is .Some(limit) { store.timers[idx].idle_seconds = limit }
+    } else {
+        target_idx = store.timers.len()
+        store.timers.push(TimerEntry {
+            issue: issue.clone(),
+            running: true,
+            elapsed_seconds: 0,
+            started_at: now,
+            last_tick: now,
+            updated_at: now,
+            idle_seconds: custom_idle ?? DEFAULT_IDLE_SECONDS,
+            paused_reason: "",
+            watcher_pid: 0,
+            run_id: run_id.clone(),
+        })
+    }
+
+    save_store(store)?
+    spawn_watcher(mut store, target_idx)?
+
+    if resumed {
+        bb.platform.done("Resumed timer for $issue (${format_duration(store.timers[target_idx].elapsed_seconds)} so far)")
+    } else {
+        bb.platform.done("Started timer for $issue")
+    }
+}
+
+/// `bb timer pause [<issue>]`: pause the running timer.
+pub fn pause(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    let requested: Option<str> = if call.args.len() == 1 { .Some(resolve_issue_key(call, call.args[0])?) } else { .None }
+
+    let store = load_store()?
+    for entry in store.timers {
+        if entry.running && (requested is .None || requested == .Some(entry.issue.clone())) {
+            bb.platform.stop_process(entry.watcher_pid)
+        }
+    }
+
+    store = load_store()?
+    let now = wall_secs()
+    let changed = reconcile_all(mut store, now)
+
+    let idx = if requested is .Some(key) {
+        find_index(store, key) ?? fail bb.stop("no timer found for $key")
+    } else if running_index(store) is .Some(i) {
+        i
+    } else if latest_paused_index(store) is .Some(i) {
+        i
+    } else {
+        fail bb.stop("no timer is running")
+    }
+
+    if !store.timers[idx].running {
+        if changed { save_store(store)? }
+        let note = reason_note(store.timers[idx].paused_reason)
+        let suffix = if note.is_empty() { "" } else { " ($note)" }
+        bb.platform.done("Timer for ${store.timers[idx].issue} is already paused at ${format_duration(store.timers[idx].elapsed_seconds)}$suffix")
+        return
+    }
+
+    pause_entry(mut store.timers[idx], now, "manual")
+    let issue = store.timers[idx].issue.clone()
+    let total = store.timers[idx].elapsed_seconds
+    save_store(store)?
+    bb.platform.done("Paused timer for $issue at ${format_duration(total)}")
+}
+
+/// `bb timer stop [<issue>]`: stop a timer and report the measured duration without logging to Jira.
+pub fn stop(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    if call.args.len() > 1 { fail bb.stop("accepts at most 1 arg(s), received ${call.args.len()}") }
+    let requested: Option<str> = if call.args.len() == 1 { .Some(resolve_issue_key(call, call.args[0])?) } else { .None }
+
+    let store = load_store()?
+    for entry in store.timers {
+        if entry.running && (requested is .None || requested == .Some(entry.issue.clone())) {
+            bb.platform.stop_process(entry.watcher_pid)
+        }
+    }
+
+    store = load_store()?
+    let now = wall_secs()
+    let _ = reconcile_all(mut store, now)
+
+    let idx = if requested is .Some(key) {
+        find_index(store, key) ?? fail bb.stop("no timer found for $key")
+    } else if running_index(store) is .Some(i) {
+        i
+    } else if store.timers.len() == 1 {
+        0
+    } else if store.timers.len() > 1 {
+        let names = std.text.join([t.issue.clone() for t in store.timers], ", ")
+        fail bb.stop("several timers are paused ($names); pass the issue key to stop")
+    } else {
+        fail bb.stop("no timer is running")
+    }
+
+    let entry = store.timers[idx].clone()
+    let total = elapsed_at(entry, now)
+    let reason = entry.paused_reason.clone()
+    let remaining: Vec<TimerEntry> = []
+    for i in 0..store.timers.len() {
+        if i != idx { remaining.push(store.timers[i].clone()) }
+    }
+    store.timers = remaining
+    save_store(store)?
+
+    let shown = format_duration(total)
+    let log_dur = worklog_duration(total)
+    if wanted is .Some(fields) {
+        let obj = bb.json.object([(name.clone(), stop_field(entry.issue, total, shown, log_dur, reason, name)) for name in fields])
+        return bb.output.print_json(obj, call)?
+    }
+
+    let auto_note = if reason is "idle" | "sleep" { " (${reason_note(reason)})" } else { "" }
+    if log_dur.is_empty() {
+        bb.platform.done("Stopped ${entry.issue} after $shown$auto_note (less than 1m)")
+    } else {
+        bb.platform.done("Stopped ${entry.issue} after $shown$auto_note (log with: bb issue worklog ${entry.issue} $log_dur)")
+    }
+}
+
+/// `bb timer status`: show running and paused timers.
+pub fn status(command: bb.cli.Command, call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    let wanted = bb.output.json_wanted(command, call)?
+    let store = load_store()?
+    let now = wall_secs()
+    if reconcile_all(mut store, now) { save_store(store)? }
+
+    let ordered = sorted_timers(store)
+    if wanted is .Some(fields) {
+        let rows = [bb.json.object([(name.clone(), status_field(t, now, name)) for name in fields]) for t in ordered]
+        return bb.output.print_json(bb.json.array(rows), call)?
+    }
+    if ordered.is_empty() { return bb.platform.nothing("no timer is running") }
+
+    let table = bb.output.Table { headers: ["issue", "state", "elapsed", "note"] }
+    for t in ordered {
+        let state = if t.running { "running" } else { "paused" }
+        let style = if t.running { "32" } else { "33" }
+        let note = if t.running { "" } else { reason_note(t.paused_reason) }
+        table.rows.push([
+            bb.output.Cell { text: t.issue.clone(), style: "36" },
+            bb.output.Cell { text: state, style },
+            bb.output.plain(format_duration(elapsed_at(t, now))),
+            bb.output.plain(note),
+        ])
+    }
+    bb.output.print_table(table)?
+}
+
+/// Hidden command spawned detached by `bb timer start` to pause on inactivity or sleep.
+pub fn watch(call: bb.cli.Call) needs { bb.System } fails { bb.Stop } {
+    if call.args.len() != 1 { return }
+    let run_id = call.args[0].clone()
+    let poll_ms = poll_interval_ms()
+    let sleep_gap = std.num.max((poll_ms / 1000).to_i64() * 4, SLEEP_GAP_SECONDS)
+
+    loop {
+        std.sys.Clock.sleep(std.time.Duration { ns: poll_ms.to_i64() * 1000000 })
+        let store = load_store() catch { _ => return }
+        let idx = find_run_id(store, run_id) ?? return
+        if !store.timers[idx].running { return }
+
+        let now = wall_secs()
+        let idle: Option<u64> = if store.timers[idx].idle_seconds > 0 { bb.platform.idle_seconds() } else { .None }
+        let outcome = watch_step(mut store.timers[idx], now, idle, sleep_gap)
+        save_store(store) catch { _ => return }
+        if outcome is .AutoPaused { return }
+    }
+}
+
+priv fn poll_interval_ms() -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("BB_TIMER_POLL_MS") is .Some(raw) {
+        let parsed: Option<u64> = try std.num.parse_u64(raw.trim())
+        if parsed is .Some(ms) && ms >= 100 { return ms }
+    }
+    DEFAULT_POLL_MS
+}
+
+/// One step of the inactivity/sleep watcher. Pure so tests can drive any clock and idle reading.
+pub fn watch_step(mut entry: TimerEntry, now: i64, idle_secs: Option<u64>, sleep_gap: i64) -> WatchOutcome {
+    if !entry.running { return .AutoPaused }
+    let anchor = if entry.last_tick >= entry.started_at { entry.last_tick } else { entry.started_at }
+    if now - anchor > sleep_gap {
+        pause_entry(mut entry, anchor, "sleep")
+        entry.updated_at = now
+        return .AutoPaused
+    }
+    if entry.idle_seconds > 0 && idle_secs is .Some(idle) && idle >= entry.idle_seconds {
+        let active_until = std.num.clamp(now - idle.to_i64(), entry.started_at, now)
+        pause_entry(mut entry, active_until, "idle")
+        entry.updated_at = now
+        return .AutoPaused
+    }
+    entry.last_tick = now
+    .KeepGoing
+}
+
+/// Catches timers whose computer slept or whose watcher exited while they were running.
+pub fn reconcile_entry(mut entry: TimerEntry, now: i64, watcher_alive: bool) -> bool {
+    if !entry.running { return false }
+    let anchor = if entry.last_tick >= entry.started_at { entry.last_tick } else { entry.started_at }
+    let gap = now - anchor
+    if entry.watcher_pid > 0 && gap > SLEEP_GAP_SECONDS {
+        pause_entry(mut entry, anchor, "sleep")
+        entry.updated_at = now
+        return true
+    }
+    if entry.watcher_pid > 0 && !watcher_alive && entry.idle_seconds > 0 && gap >= entry.idle_seconds.to_i64() {
+        pause_entry(mut entry, anchor, "idle")
+        entry.updated_at = now
+        return true
+    }
+    if entry.watcher_pid == 0 && entry.idle_seconds > 0 && gap >= entry.idle_seconds.to_i64() {
+        pause_entry(mut entry, anchor, "idle")
+        entry.updated_at = now
+        return true
+    }
+    false
+}
+
+priv fn reconcile_all(mut store: TimerStore, now: i64) -> bool needs { std.sys.Process } {
+    let changed = false
+    for i in 0..store.timers.len() {
+        if !store.timers[i].running { continue }
+        let pid = store.timers[i].watcher_pid
+        let alive = bb.platform.process_alive(pid)
+        if reconcile_entry(mut store.timers[i], now, alive) {
+            if alive { bb.platform.stop_process(pid) }
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn pause_entry(mut entry: TimerEntry, at: i64, reason: str) {
+    if entry.running && at > entry.started_at {
+        entry.elapsed_seconds += (at - entry.started_at).to_u64()
+    }
+    entry.running = false
+    entry.paused_reason = reason.clone()
+    entry.watcher_pid = 0
+    entry.updated_at = at
+}
+
+priv fn elapsed_at(entry: TimerEntry, now: i64) -> u64 {
+    if entry.running && now > entry.started_at {
+        entry.elapsed_seconds + (now - entry.started_at).to_u64()
+    } else {
+        entry.elapsed_seconds
+    }
+}
+
+priv fn ensure_watcher(mut store: TimerStore, idx: u64) needs { bb.System } fails { bb.Stop } {
+    if bb.platform.process_alive(store.timers[idx].watcher_pid) { return }
+    spawn_watcher(mut store, idx)?
+}
+
+priv fn spawn_watcher(mut store: TimerStore, idx: u64) needs { bb.System } fails { bb.Stop } {
+    if std.sys.Env.var_non_empty("BB_TIMER_NO_WATCH").is_some() { return }
+    let exe = bb.platform.own_path() catch { _ => return }
+    if bb.platform.spawn_detached(exe, ["timer", "watch", store.timers[idx].run_id.clone()]) is .Some(pid) {
+        store.timers[idx].watcher_pid = pid
+        save_store(store)?
+    }
+}
+
+priv fn load_store() -> TimerStore needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    let path = std.path.join(bb.platform.config_dir()?, STORE_FILE)
+    try {
+        std.json.decode<TimerStore>(std.sys.Fs.read_text(path)?)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => TimerStore {},
+        std.sys.IoError { path, kind } => fail bb.io_stop(std.sys.IoError { path, kind }),
+        _ => fail bb.stop("$path isn't valid; fix it or delete it"),
+    }
+}
+
+priv fn save_store(store: TimerStore) needs { std.sys.Env, std.sys.Fs } fails { bb.Stop } {
+    bb.platform.save_private(STORE_FILE, std.json.encode_pretty<TimerStore>(store))?
+}
+
+priv fn wall_secs() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1000000000
+}
+
+priv fn new_run_id() -> str needs { std.sys.Clock, std.sys.Process } {
+    "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}"
+}
+
+priv fn find_index(store: TimerStore, issue: str) -> Option<u64> {
+    for i in 0..store.timers.len() {
+        if store.timers[i].issue == issue { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_run_id(store: TimerStore, run_id: str) -> Option<u64> {
+    for i in 0..store.timers.len() {
+        if store.timers[i].run_id == run_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn running_index(store: TimerStore) -> Option<u64> {
+    for i in 0..store.timers.len() {
+        if store.timers[i].running { return .Some(i) }
+    }
+    .None
+}
+
+priv fn latest_paused_index(store: TimerStore) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..store.timers.len() {
+        if store.timers[i].running { continue }
+        if best is .Some(prev) {
+            if store.timers[i].updated_at >= store.timers[prev].updated_at { best = .Some(i) }
+        } else {
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn sorted_timers(store: TimerStore) -> Vec<TimerEntry> {
+    let out = store.timers.clone()
+    out.sort_by { a, b =>
+        if a.running != b.running {
+            if a.running { .Less } else { .Greater }
+        } else {
+            b.updated_at.cmp(a.updated_at)
+        }
+    }
+    out
+}
+
+priv fn reason_note(reason: str) -> str {
+    match reason {
+        "idle" => "auto-paused: inactivity",
+        "sleep" => "auto-paused: sleep",
+        _ => "",
+    }
+}
+
+priv fn status_field(t: TimerEntry, now: i64, name: str) -> std.json.Value {
+    let total = elapsed_at(t, now)
+    match name {
+        "issue" => bb.json.string(t.issue),
+        "state" => bb.json.string(if t.running { "running" } else { "paused" }),
+        "elapsedSeconds" => bb.json.number(total),
+        "duration" => bb.json.string(format_duration(total)),
+        "pausedReason" => bb.json.string(if t.running { "" } else { t.paused_reason }),
+        "idleTimeoutSeconds" => bb.json.number(t.idle_seconds),
+        _ => .Null,
+    }
+}
+
+priv fn stop_field(issue: str, total: u64, shown: str, log_dur: str, reason: str, name: str) -> std.json.Value {
+    match name {
+        "issue" => bb.json.string(issue),
+        "elapsedSeconds" => bb.json.number(total),
+        "duration" => bb.json.string(shown),
+        "logDuration" => bb.json.string(log_dur),
+        "pausedReason" => bb.json.string(reason),
+        _ => .Null,
+    }
+}
+
+/// Resolves `KEY-12`, a Jira issue URL, or `#12` / `12` (using `--repo`, `BB_JIRA_PROJECT`, or git config) without network access.
+pub fn resolve_issue_key(call: bb.cli.Call, text: str) -> str needs { std.sys.Env, std.sys.Process } fails { bb.Stop } {
+    let project = call.text("repo") ?? std.sys.Env.var_non_empty("BB_JIRA_PROJECT") ?? (bb.platform.git(["config", "bb.jira-project"]) catch { _ => "" })
+    parse_issue_key(text, project)?
+}
+
+pub fn parse_issue_key(text: str, project: str) -> str fails { bb.Stop } {
+    let word = text.trim()
+    let (_, after) = bb.text.cut(word, "/browse/")
+    if after is .Some(rest) { word = bb.text.cut(bb.text.cut(rest, "?").0, "/").0 }
+    if word.starts_with("#") { word = word[1..].clone() }
+    let (first, number) = bb.text.cut(word, "-")
+    let digits = number.clone() ?? first.clone()
+    let _ = std.num.parse_u64(digits) catch { _ => fail bb.stop("invalid issue format: ${bb.text.quoted(text)}") }
+    if number is .None {
+        if project.trim().is_empty() {
+            fail bb.stop("pass a full issue key such as SHOP-12, or set `--repo KEY` / `git config bb.jira-project KEY`")
+        }
+        if project.contains("/") { fail bb.stop("issues live in Jira, so `--repo` takes a project's key, such as SHOP, not $project") }
+        return "${project.trim().upper()}-$digits"
+    }
+    if first.is_empty() { fail bb.stop("invalid issue format: ${bb.text.quoted(text)}") }
+    for c in first.upper().chars() {
+        if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') { fail bb.stop("invalid issue format: ${bb.text.quoted(text)}") }
+    }
+    "${first.upper()}-$digits"
+}
+
+/// Parses a duration such as `15m`, `1h30m`, `1h 30m`, `90s`, or `0` into seconds.
+pub fn parse_duration(raw: str) -> u64 fails { bb.Stop } {
+    let text = raw.trim().lower()
+    if text.is_empty() { fail bb.misuse("invalid duration ${bb.text.quoted(raw)}: expected values like 15m, 1h30m, 90s or 0") }
+    if text == "0" { return 0 }
+    let total: u64 = 0
+    let digits = ""
+    let saw_part = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == ' ' || b == '\t' {
+            if !digits.is_empty() { fail bb.misuse("invalid duration ${bb.text.quoted(raw)}: missing unit after $digits") }
+            continue
+        }
+        if b >= '0' && b <= '9' {
+            digits.push(text[i..i + 1])
+            continue
+        }
+        if digits.is_empty() { fail bb.misuse("invalid duration ${bb.text.quoted(raw)}: expected a number before unit") }
+        let n = std.num.parse_u64(digits) catch { _ => fail bb.misuse("invalid duration ${bb.text.quoted(raw)}") }
+        let mult: u64 = match b {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86400,
+            _ => fail bb.misuse("invalid duration ${bb.text.quoted(raw)}: unknown unit (use d, h, m or s)"),
+        }
+        total += n * mult
+        digits = ""
+        saw_part = true
+    }
+    if !digits.is_empty() || !saw_part { fail bb.misuse("invalid duration ${bb.text.quoted(raw)}: missing unit (use d, h, m or s)") }
+    total
+}
+
+/// Formats seconds for humans (`42s`, `12m`, `1h 30m`), rounding to the nearest minute once >= 30s.
+pub fn format_duration(seconds: u64) -> str {
+    if seconds < 30 { return "${seconds}s" }
+    let mins = (seconds + 30) / 60
+    let hours = mins / 60
+    let rem = mins % 60
+    if hours > 0 && rem > 0 { "${hours}h ${rem}m" } else if hours > 0 { "${hours}h" } else { "${rem}m" }
+}
+
+/// Formats seconds as an argument for `bb issue worklog` (`1h30m`, `45m`), or empty if under 30s.
+pub fn worklog_duration(seconds: u64) -> str {
+    if seconds < 30 { return "" }
+    format_duration(seconds).replace(" ", "")
+}

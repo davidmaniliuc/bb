@@ -186,6 +186,16 @@ priv fn description(path: str) -> Option<str> {
             It is one text for all your projects and agents, kept in bb's own folder. `bb update`
             leaves it alone. Save an empty text to remove it.
             """),
+        "timer" => .Some("""
+            Tracks time spent on a Jira issue locally, with or without an AI agent.
+
+            While a timer runs, bb watches for keyboard/mouse inactivity (15 minutes by default,
+            adjustable with `--idle`) and system sleep so overnight or away time isn't counted.
+            Switching to another issue pauses the previous timer automatically.
+
+            `bb timer stop` prints the elapsed time and never sends anything to Jira on its own;
+            log it with `bb issue worklog` once you agree with the duration.
+            """),
         "update" => .Some("""
             Installs the newest release of bb in the place of this one, and updates the skill for
             AI agents where it is installed.
@@ -213,6 +223,9 @@ priv fn examples(path: str) -> Vec<str> {
         "issue edit" => ["bb issue edit SHOP-12 --status 'In Review'", "bb issue edit SHOP-12 --add-label bug --add-assignee @me"],
         "skill workflow" => ["bb skill workflow --edit", "bb skill workflow --body-file team.md"],
         "skill install" => ["bb skill install", "bb skill install --agent claude-code,codex --scope user"],
+        "timer" => ["bb timer start SHOP-12", "bb timer pause", "bb timer status", "bb timer stop"],
+        "timer start" => ["bb timer start SHOP-12", "bb timer start", "bb timer start SHOP-12 --idle 30m"],
+        "timer stop" => ["bb timer stop", "bb timer stop SHOP-12 --json issue,duration,logDuration"],
         _ => [],
     }
 }

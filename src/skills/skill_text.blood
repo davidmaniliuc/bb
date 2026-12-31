@@ -87,12 +87,17 @@ bb issue comment SHOP-12 --body "The log" --attach build.log
 bb issue artifact download SHOP-12 --dir files
 bb issue clone SHOP-12 --to KEYS --link-type "relates to"
 bb issue worklog SHOP-12 1h30m --body "Fixed the total"
+bb timer start SHOP-12
+bb timer pause
+bb timer status
+bb timer stop
 ```
 
 `--field` takes any field by the name Jira shows, and an empty value clears it. A wrong name or value changes nothing and lists the right ones.
 `transitions` lists the statuses an issue can move to now. Attachments are `bb issue artifact`. `--milestone` is Jira's fix version, not the sprint.
 A copy "clones" the original unless `--link-type` or `--no-link` says otherwise.
 `git config bb.jira-team NAME` sets the team that new issues of this repository get.
+`bb timer` tracks time locally and pauses automatically on inactivity or sleep. Start it when work on an issue begins (such as moving it to in progress), pause when stepping away, and stop it when work is ready for review. `bb timer stop` never writes to Jira: propose the elapsed duration to the user and run `bb issue worklog` only after they approve it.
 
 For the rest of Jira, use its API. `bb auth status` shows the site's address:
 

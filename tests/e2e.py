@@ -2539,6 +2539,102 @@ class Skill(Case):
             self.assertRegex(self.bb(name, "--help").stdout, rf"ALIASES\n  .*bb {alias}\b")
 
 
+class Timer(Case):
+    def timers_file(self):
+        folder = self.home / "config"
+        folder.mkdir(exist_ok=True)
+        return folder / "timers.json"
+
+    def test_start_pause_resume_switch_and_stop(self):
+        self.assertEqual(self.bb("timer", "status").stdout, "")
+        self.assertIn("no timer is running", self.bb("timer", "pause", code=1).stderr)
+        self.assertIn("no timer is running", self.bb("timer", "stop", code=1).stderr)
+        self.assertIn("no paused timer to resume", self.bb("timer", "start", code=1).stderr)
+
+        self.assertIn("Started timer for KEY4REG-7997", self.bb("timer", "start", "key4reg-7997").stderr)
+        self.assertIn("already running", self.bb("timer", "start", "KEY4REG-7997").stderr)
+        rows = json.loads(self.bb("timer", "status", "--json", "issue,state,idleTimeoutSeconds").stdout)
+        self.assertEqual(rows, [{"issue": "KEY4REG-7997", "state": "running", "idleTimeoutSeconds": 900}])
+
+        self.assertIn("Paused timer for KEY4REG-7997", self.bb("timer", "pause").stderr)
+        self.assertIn("already paused", self.bb("timer", "pause").stderr)
+        self.assertIn("Resumed timer for KEY4REG-7997", self.bb("timer", "start").stderr)
+
+        switched = self.bb("timer", "start", "KEY4REG-7239").stderr
+        self.assertIn("Paused KEY4REG-7997", switched)
+        self.assertIn("Started timer for KEY4REG-7239", switched)
+
+        table = self.bb("timer", "status").stdout.splitlines()
+        self.assertEqual([line.split("\t")[:2] for line in table], [["KEY4REG-7239", "running"], ["KEY4REG-7997", "paused"]])
+
+        self.assertIn("Stopped KEY4REG-7239", self.bb("timer", "stop").stderr)
+        self.assertIn("Stopped KEY4REG-7997", self.bb("timer", "stop").stderr)
+        self.assertEqual(self.bb("timer", "status").stdout, "")
+        # Stopping a timer never writes to Jira on its own.
+        self.assertEqual(self.server.seen, [])
+
+    def test_overnight_sleep_auto_pause_and_stop_output(self):
+        now = int(time.time())
+        started = now - 15 * 3600
+        last_tick = started + 3600
+        self.timers_file().write_text(json.dumps({
+            "timers": [{
+                "issue": "KEY4REG-7997",
+                "running": True,
+                "elapsed_seconds": 1800,
+                "started_at": started,
+                "last_tick": last_tick,
+                "updated_at": started,
+                "idle_seconds": 900,
+                "paused_reason": "",
+                "watcher_pid": 999999,
+                "run_id": "overnight-1",
+            }]
+        }), encoding="utf-8")
+
+        status_line = self.bb("timer", "status").stdout.strip().split("\t")
+        self.assertEqual(status_line, ["KEY4REG-7997", "paused", "1h 30m", "auto-paused: sleep"])
+
+        stopped = self.bb("timer", "stop").stderr
+        self.assertIn("Stopped KEY4REG-7997 after 1h 30m", stopped)
+        self.assertIn("auto-paused: sleep", stopped)
+        self.assertIn("bb issue worklog KEY4REG-7997 1h30m", stopped)
+        self.assertEqual(self.server.seen, [])
+
+    def test_stop_json_and_flags(self):
+        now = int(time.time())
+        self.timers_file().write_text(json.dumps({
+            "timers": [{
+                "issue": "KEY4REG-7997",
+                "running": False,
+                "elapsed_seconds": 5400,
+                "started_at": now - 5400,
+                "last_tick": now,
+                "updated_at": now,
+                "idle_seconds": 900,
+                "paused_reason": "idle",
+                "watcher_pid": 0,
+                "run_id": "r1",
+            }]
+        }), encoding="utf-8")
+        stopped = json.loads(self.bb("timer", "stop", "--json", "issue,elapsedSeconds,duration,logDuration,pausedReason").stdout)
+        self.assertEqual(stopped, {
+            "issue": "KEY4REG-7997",
+            "elapsedSeconds": 5400,
+            "duration": "1h 30m",
+            "logDuration": "1h30m",
+            "pausedReason": "idle",
+        })
+
+        self.assertIn("pass a full issue key", self.bb("timer", "start", "7997", code=1).stderr)
+        self.assertIn("invalid duration", self.bb("timer", "start", "KEY4REG-7997", "--idle", "bogus", code=1).stderr)
+        self.bb("timer", "start", "7997", "--repo", "KEY4REG", "--idle", "30m")
+        rows = json.loads(self.bb("timer", "status", "--json", "issue,idleTimeoutSeconds").stdout)
+        self.assertEqual(rows, [{"issue": "KEY4REG-7997", "idleTimeoutSeconds": 1800}])
+        self.bb("timer", "stop", "KEY4REG-7997")
+        self.assertEqual(self.bb("timer", "status").stdout, "")
+
+
 def flatten_cases(suite):
     for item in suite:
         if isinstance(item, unittest.TestSuite):

@@ -5,4 +5,4 @@ const VERSION: str = "0.1.7"
 const HOST: str = "bitbucket.org"
 
 /// What a command may touch: the environment, files, other programs, the clock, the network, threads and the terminal.
-pub bundle System = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, std.os.Libc, bb.secrets.CredentialManager }
+pub bundle System = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Tty.Live, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, std.os.Libc, bb.secrets.CredentialManager, bb.platform.WinIdle }

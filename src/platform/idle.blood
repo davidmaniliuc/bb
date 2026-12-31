@@ -1,0 +1,107 @@
+namespace bb.platform
+
+/// native/idle.c. Returns 1 and writes milliseconds since the last input into `ms`, or 0.
+pub shareable extern service WinIdle {
+    @target(os: "windows")
+    priv fn idle_ms(mut ms: u64) -> u32 = "bb_win_idle_ms"
+}
+
+/// Seconds since the last keyboard or mouse input on this computer, or `.None` when the system
+/// can't say (such as a headless Linux session).
+pub fn idle_seconds() -> Option<u64> needs { std.sys.Process, WinIdle } {
+    match std.os.target() {
+        .MacOs => macos_idle_seconds(),
+        .Windows => windows_idle_seconds(),
+        .Linux => linux_idle_seconds(),
+        _ => .None,
+    }
+}
+
+priv fn windows_idle_seconds() -> Option<u64> needs { WinIdle } {
+    let ms: u64 = 0
+    if WinIdle.idle_ms(mut ms) == 0 { return .None }
+    .Some(ms / 1000)
+}
+
+priv fn macos_idle_seconds() -> Option<u64> needs { std.sys.Process } {
+    let ran = run("ioreg", ["-c", "IOHIDSystem", "-r", "-d", "1"], "") catch { _ => return .None }
+    if ran.code != 0 { return .None }
+    parse_ioreg_idle(ran.text())
+}
+
+/// Reads `"HIDIdleTime" = <nanoseconds>` from `ioreg`'s output.
+pub fn parse_ioreg_idle(text: str) -> Option<u64> {
+    for line in text.lines() {
+        let (_, after) = bb.text.cut(line, "\"HIDIdleTime\"")
+        let rest = after ?? continue
+        let (_, value) = bb.text.cut(rest, "=")
+        let raw = (value ?? continue).trim()
+        let parsed: Option<u64> = try std.num.parse_u64(raw)
+        if parsed is .Some(ns) { return .Some(ns / 1000000000) }
+    }
+    .None
+}
+
+priv fn linux_idle_seconds() -> Option<u64> needs { std.sys.Process } {
+    if (try run("xprintidle", [], "")) is .Ok(ran) && ran.code == 0 {
+        let parsed: Option<u64> = try std.num.parse_u64(ran.text().trim())
+        if parsed is .Some(ms) { return .Some(ms / 1000) }
+    }
+    if (try run("gdbus", ["call", "--session", "--dest", "org.gnome.Mutter.IdleMonitor", "--object-path", "/org/gnome/Mutter/IdleMonitor/Core", "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime"], "")) is .Ok(ran) && ran.code == 0 {
+        if parse_gdbus_uint64(ran.text()) is .Some(ms) { return .Some(ms / 1000) }
+    }
+    if (try run("qdbus", ["org.freedesktop.ScreenSaver", "/ScreenSaver", "GetSessionIdleTime"], "")) is .Ok(ran) && ran.code == 0 {
+        let parsed: Option<u64> = try std.num.parse_u64(ran.text().trim())
+        if parsed is .Some(ms) { return .Some(ms / 1000) }
+    }
+    .None
+}
+
+/// Reads `(uint64 12345,)` from `gdbus call`.
+pub fn parse_gdbus_uint64(text: str) -> Option<u64> {
+    let (_, after) = bb.text.cut(text, "uint64")
+    let rest = (after ?? return .None).trim()
+    let digits = ""
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b >= '0' && b <= '9' { digits.push(rest[i..i + 1]) } else { break }
+    }
+    if digits.is_empty() { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(digits)
+    parsed
+}
+
+/// Starts `program` detached from this terminal and returns its PID, or `.None` if it couldn't start.
+pub fn spawn_detached(program: str, args: Vec<str>) -> Option<u64> needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    for arg in args { std.sys.arg(mut command, arg) }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child = std.sys.spawn_io(command, opts) catch { _ => return .None }
+    let detached = std.sys.IoChild.detach(move child)
+    match move detached {
+        .Ok(pid) => if pid == 0 { .None } else { .Some(pid.to_u64()) },
+        .Err(std.sys.IoDetachError { child: failed, .. }) => {
+            std.sys.IoChild.abort(move failed)
+            .None
+        },
+    }
+}
+
+/// Whether process `pid` still exists.
+pub fn process_alive(pid: u64) -> bool needs { std.sys.Process } {
+    if pid == 0 { return false }
+    (try std.sys.Process.kill(pid, 0)).is_ok()
+}
+
+/// Stops process `pid` if it is still running.
+pub fn stop_process(pid: u64) needs { std.sys.Process } {
+    if pid == 0 { return }
+    let _ = try std.sys.Process.kill(pid, 15)
+}

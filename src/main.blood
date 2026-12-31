@@ -1,7 +1,7 @@
 namespace bb
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, bb.secrets.CredentialManager } { run(std.os.args()) }
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, bb.secrets.CredentialManager, bb.platform.WinIdle } { run(std.os.args()) }
 }
 
 /// Runs one command line and answers its exit status.

@@ -10,7 +10,7 @@ Package {
         Dep { name: "regex", source: .Blood, caps: [] }
     ]
     ffi: Ffi {
-        symbols: ["bb_credman_*"]
-        windows: Link { c_sources: ["native/credman.c"], libs: ["advapi32"] }
+        symbols: ["bb_credman_*", "bb_win_idle_ms"]
+        windows: Link { c_sources: ["native/credman.c", "native/idle.c"], libs: ["advapi32", "user32"] }
     }
 }
